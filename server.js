@@ -7,6 +7,16 @@ const { spawn } = require("child_process");
 const { weappImageType } = require("./lib/weapp-image");
 const { normalizeUnitPrice, calculateOrderTotal, createSerialQueue } = require("./lib/order-financials");
 const { filterWorkOrderSources, finalOutsourceProcessCompletedAt, isOwnerTaskWithinSupervision } = require("./lib/outsourcing-history");
+const { customerPortalOrders, customerPortalSourceState, customerPortalTvDashboard, customerPortalWorkOrderIsActive, customerPortalWorkOrderStatus } = require("./lib/upstream-customer-portal");
+const { createTenantScheduleEvents } = require("./lib/tenant-schedule-events");
+const { readTenantTaskSnapshot, taskDifferencePaths } = require("./lib/saas-task-snapshot");
+const { auditRetentionMs } = require("./lib/audit-retention");
+const { hasEarlierUndeliveredEvent } = require("./lib/saas-outbox-order");
+const { processOneOutbox } = require("./lib/outbox-worker");
+const { createPlatformWebhookSender } = require("./lib/platform-webhook-sender");
+const { ROW_METADATA } = require("./lib/row-state-reader");
+const tenantScheduleEvents = createTenantScheduleEvents();
+const normalizedRowPools = new WeakSet();
 
 const RELEASE_MANIFEST_FILE = path.join(__dirname, "release-manifest.json");
 const RELEASE_MANIFEST = fs.existsSync(RELEASE_MANIFEST_FILE)
@@ -91,7 +101,7 @@ const saasModules = SAAS_ENABLED ? {
   ...require("./lib/saas-domain"),
   ...require("./lib/saas-outsourcing-commercial"),
   ...require("./lib/passwords"),
-} : {};
+} : require("./lib/saas-outsourcing-commercial");
 
 const {
   createSaasStore,
@@ -126,7 +136,7 @@ const RESTRICTED_VIEW_PHONES = new Set([
   "15257457485",
   "15728038503",
 ]);
-const AUDIT_RETENTION_MS = 2 * 365 * 24 * 60 * 60 * 1000;
+const AUDIT_RETENTION_MS = auditRetentionMs(process.env.SAAS_AUDIT_RETENTION_DAYS);
 const TV_VIEW_TOKEN_SECRET = String(process.env.TV_VIEW_TOKEN_SECRET || WX_APP_SECRET).trim()
   || crypto.randomBytes(32).toString("hex");
 const TV_VIEW_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
@@ -184,7 +194,7 @@ function parseTenantIntegrations(rawValue) {
   const result = {};
   const inboundSecrets = new Set();
   for (const [slug, value] of Object.entries(input)) {
-    if (!/^[a-z0-9](?:[a-z0-9-]{1,98}[a-z0-9])?$/.test(slug) || !value || typeof value !== "object" || Array.isArray(value)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,98}[a-z0-9]$/.test(slug) || !value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error("SAAS_TENANT_INTEGRATIONS_JSON 租户配置无效");
     }
     const inboundSecret = String(value.inboundSecret || "").trim();
@@ -603,6 +613,7 @@ function ensureTenantPoolRouter() {
       mysql: getMysqlDriver(),
       configs,
       catalogDatabase,
+      connectionLimit: Number(process.env.SAAS_TENANT_MYSQL_CONNECTION_LIMIT || 5),
       forbiddenDatabases: [process.env.MYSQL_DATABASE || ""],
     });
   }
@@ -701,7 +712,7 @@ async function withTenantDatabaseLock(tenant, task) {
 
 function getTenantStateStore() {
   if (!tenantStateStore) {
-    tenantStateStore = createTenantStateStore({ driver: "mysql", dataDir: DATA_DIR, getPool: getTenantPool });
+    tenantStateStore = createTenantStateStore({ driver: "mysql", dataDir: DATA_DIR, getPool: getTenantPool, requireRows: process.env.SAAS_REQUIRE_ROW_STORAGE === "1" });
   }
   return tenantStateStore;
 }
@@ -790,6 +801,7 @@ async function resolveRequestTenant(req, res, url) {
   }
   const isTvViewerRoute = (req.method === "GET" && (
     url.pathname === "/api/tv-dashboard"
+    || url.pathname === "/api/schedule-events"
     || /^\/api\/tv-orders\/[^/]+\/drawings$/.test(url.pathname)
     || /^\/api\/tv-drawings\/[^/]+\/(file|preview-file)$/.test(url.pathname)
   )) || (req.method === "POST" && url.pathname === "/api/tv-drawings/preview");
@@ -921,6 +933,12 @@ async function handlePlatformApi(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/platform/tenants") {
     return send(res, 200, { tenants: await getSaasStore().listTenants() });
   }
+  if (req.method === "GET" && url.pathname === "/api/platform/upstream-customers") {
+    const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
+    if (!sourceTenant) return send(res, 503, { error: "未来机械主租户未配置" });
+    const sourceState = await withTenantDatabaseLock(sourceTenant, () => requestContext.run({ ...sourceTenant, trackSourceChanges: false }, () => readDb()));
+    return send(res, 200, { customers: (sourceState.customers || []).filter((item) => item.active !== false).map(({ id: customerId, name }) => ({ customerId, name })) });
+  }
   if (req.method === "GET" && url.pathname === "/api/platform/feature-modules") {
     return send(res, 200, { modules: publicFeatureCatalog() });
   }
@@ -1048,9 +1066,17 @@ async function handlePlatformApi(req, res, url) {
   }
   if (req.method === "POST" && url.pathname === "/api/platform/tenants") {
     const body = await parseBody(req);
+    const slug = String(body.slug || "").trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{0,98}[a-z0-9]$/.test(slug)) return send(res, 400, { error: "公司代码须为 2–100 位小写字母、数字或连字符，且首尾不能为连字符" });
     const tenantId = `ten_${crypto.randomBytes(12).toString("hex")}`;
     const adminUserId = id("u");
-    const tenant = createTenant({ tenantId, slug: body.slug, name: body.name });
+    const tenant = createTenant({ tenantId, slug, name: body.name, tenantType: body.tenantType, sourceCustomerId: body.sourceCustomerId });
+    if (tenant.tenantType === "upstream_customer") {
+      const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
+      if (!sourceTenant) throw new Error("未来机械主租户未配置");
+      const sourceState = await withTenantDatabaseLock(sourceTenant, () => requestContext.run({ ...sourceTenant, trackSourceChanges: false }, () => readDb()));
+      if (!(sourceState.customers || []).some((item) => item.id === tenant.sourceCustomerId && item.active !== false)) throw new Error("请选择有效的未来机械客户档案");
+    }
     const adminUser = {
       id: adminUserId,
       name: String(body.adminName || "").trim(),
@@ -1094,7 +1120,11 @@ async function handlePlatformApi(req, res, url) {
       registerTenantDatabaseConfig(tenant.slug, tenantConfig);
       routeRegistered = true;
       await assertEmptyTenantDatabase(tenant);
-      await withTenantDatabaseLock(tenant, () => requestContext.run(tenant, () => writeDb(createEmptyTenantState(adminUser))));
+      await withTenantDatabaseLock(tenant, () => requestContext.run(tenant, async () => {
+        const initialState = createEmptyTenantState(adminUser);
+        await writeDb(initialState);
+        await provisioner.initializeRows(databaseProvision, initialState);
+      }));
       catalogTransactionStarted = true;
       await store.createTenantWithEntitlement(tenant, adminUserId, entitlement, databaseProvision, planId);
     } catch (error) {
@@ -1116,7 +1146,10 @@ async function handlePlatformApi(req, res, url) {
   const statusMatch = url.pathname.match(/^\/api\/platform\/tenants\/([^/]+)\/status$/);
   if (req.method === "POST" && statusMatch) {
     const body = await parseBody(req);
-    const ok = await getSaasStore().setTenantStatus(decodeURIComponent(statusMatch[1]), String(body.status || ""), req.saasPlatformAdminId);
+    const tenantId = decodeURIComponent(statusMatch[1]);
+    const status = String(body.status || "");
+    const ok = await getSaasStore().setTenantStatus(tenantId, status, req.saasPlatformAdminId);
+    if (ok && status !== "active") tenantScheduleEvents.closeTenant(tenantId);
     return send(res, ok ? 200 : 404, ok ? { ok: true } : { error: "公司不存在" });
   }
   const adminPasswordMatch = url.pathname.match(/^\/api\/platform\/tenants\/([^/]+)\/admin-password$/);
@@ -1925,6 +1958,8 @@ async function readDb() {
     if (activeWorkOrderIds.has(route.workOrderId) && reopenIncompleteRoute(db, route)) reopenedWorkOrders.add(route.workOrderId);
   }
   for (const workOrderId of reopenedWorkOrders) syncWorkOrder(db, workOrderId);
+  if (SAAS_ENABLED && db[ROW_METADATA]) normalizedRowPools.add(getTenantPool(requestContext.getStore()));
+  if (SAAS_ENABLED && requestContext.getStore()?.trackSourceChanges !== false) tenantScheduleEvents.trackSource(requestContext.getStore()?.tenantId, db);
   return db;
 }
 
@@ -2087,6 +2122,8 @@ async function writeDb(db) {
       const context = requestContext.getStore();
       if (!context || context.platform) throw new Error("请求缺少有效租户上下文，已拒绝业务数据库写入");
       await getTenantStateStore().write(context, db);
+      tenantScheduleEvents.publish(context.tenantId);
+      tenantScheduleEvents.publishSourceChanges(context.tenantId, db);
     } else {
       const pool = createMysqlPool();
       const stateKey = requestContext.getStore()?.stateKey || MYSQL_STATE_KEY;
@@ -2094,10 +2131,12 @@ async function writeDb(db) {
         "REPLACE INTO app_state (name, value_json, updated_at) VALUES (?, CAST(? AS JSON), NOW())",
         [stateKey, JSON.stringify(db)]
       );
+      tenantScheduleEvents.publish(requestContext.getStore()?.tenantId || "legacy");
     }
     return;
   }
   fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), "utf8");
+  tenantScheduleEvents.publish(requestContext.getStore()?.tenantId || "legacy");
 }
 
 function send(res, status, data) {
@@ -2374,11 +2413,20 @@ let processingPlatformWebhooks = false;
 async function deliverTenantWebhooks(tenant, integration) {
   if (!integration?.webhookUrl || !integration.webhookSecret) return;
   await withTenantAdvisoryLock(tenant, "webhooks", async () => {
+    if (SAAS_ENABLED && process.env.SAAS_ROW_OUTBOX_ENABLED === "1" && await getTenantStateStore().isRowStorage(tenant)) {
+      const send = createPlatformWebhookSender({ url: integration.webhookUrl, secret: integration.webhookSecret });
+      for (let count = 0; count < 20; count += 1) {
+        const result = await processOneOutbox(getTenantPool(tenant), send);
+        if (!result.claimed) break;
+      }
+      return;
+    }
     const db = await withTenantDatabaseLock(tenant, () => requestContext.run(tenant, () => readDb()));
     const now = Date.now();
     const pending = db.platformWebhookEvents.filter((item) => item.status !== "delivered"
       && (!item.nextAttemptAt || Date.parse(item.nextAttemptAt) <= now));
     for (const item of pending) {
+      if (hasEarlierUndeliveredEvent(db.platformWebhookEvents, item)) continue;
       const body = JSON.stringify(item.event);
       const timestamp = String(Date.now());
       const nonce = crypto.randomUUID();
@@ -2394,6 +2442,7 @@ async function deliverTenantWebhooks(tenant, integration) {
             "x-integration-signature": signature,
           },
           body,
+          redirect: "error",
           signal: AbortSignal.timeout(10000),
         });
         if (!response.ok) throw new Error(`平台回调返回 ${response.status}`);
@@ -3041,11 +3090,11 @@ function viewerFromToken(db, token) {
   if (received.length !== expected.length || !crypto.timingSafeEqual(received, expected)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-    if (!data.audience || Number(data.expiresAt) <= Date.now()) return null;
+    if (!data.audience || !Number.isFinite(Number(data.expiresAt)) || Number(data.expiresAt) <= Date.now()) return null;
     const contextTenantId = requestContext.getStore()?.tenantId;
     if (data.tenantId && contextTenantId && data.tenantId !== contextTenantId) return null;
     const user = db.users.find((item) => item.id === data.userId && item.active);
-    return user ? { user, audience: data.audience } : null;
+    return user ? { user, audience: data.audience, expiresAt: Number(data.expiresAt) } : null;
   } catch {
     return null;
   }
@@ -3451,7 +3500,8 @@ function dueInfo(order) {
 function routeMeta(db, route) {
   const reports = db.reports.filter((r) => r.routeId === route.id).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   const latest = reports[0];
-  const reporter = latest ? resolveUser(db, latest.reporterId) : resolveUser(db, route.lastReporterId);
+  const reporter = latest ? resolveUser(db, latest.reporterId)
+    : resolveUser(db, route.lastReporterId) || resolveUser(db, route.assignedTo) || (route.reporterName ? { name: route.reporterName } : null);
   const time = latest?.createdAt || route.completedAt || route.lastReportedAt || "";
   const currentDate = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Shanghai",
@@ -3596,7 +3646,7 @@ async function handleApi(req, res) {
       ? await resolveExternalIntegration(req, res)
       : await resolveRequestTenant(req, res, url);
     if (!tenant) return;
-    const handleRequest = () => requestContext.run(tenant, () => handleApiWithTenant(req, res, url));
+    const handleRequest = () => requestContext.run({ ...tenant, trackSourceChanges: req.method !== "GET" }, () => handleApiWithTenant(req, res, url));
     if (!SAAS_ENABLED && externalOrderRequest) return serializeTenantDelivery(tenant.tenantId, handleRequest);
     return SAAS_ENABLED && !tenant.platform ? withTenantDatabaseLock(tenant, handleRequest) : handleRequest();
   } catch (error) {
@@ -3623,10 +3673,54 @@ async function handleApiWithTenant(req, res, url) {
       && !context?.featureModules?.includes(requiredFeature)) {
       return send(res, 403, { error: `当前套餐未开放${FEATURE_MODULES.find((item) => item.key === requiredFeature)?.name || "此功能"}` });
     }
-    const db = await readDb();
+    let db;
+    if (SAAS_ENABLED && req.saasUserId && req.method === "GET" && url.pathname === "/api/me"
+      && normalizedRowPools.has(getTenantPool(context))) {
+      db = await getTenantStateStore().readUserState(context, req.saasUserId);
+    }
+    if (SAAS_ENABLED && context?.tenantType !== "upstream_customer" && req.saasUserId && req.method === "GET"
+      && url.pathname === "/api/report-context" && normalizedRowPools.has(getTenantPool(context))) {
+      const scoped = await getTenantStateStore().readReportContext(context, url.searchParams.get("routeId") || "", req.saasUserId);
+      if (scoped) {
+        const workOrder = scoped.workOrders[0];
+        const order = scoped.orders[0];
+        const needsReopen = workOrder && ["生产中", "异常"].includes(workOrder.status)
+          && workOrder.creationStatus !== "pending" && canReopenOrder(order)
+          && scoped.routes.some((route) => reopenIncompleteRoute(scoped, route));
+        if (!needsReopen) db = scoped;
+      }
+    }
+    if (!db) db = await readDb();
+    const isUpstreamCustomer = SAAS_ENABLED && context?.tenantType === "upstream_customer";
+    if (isUpstreamCustomer) {
+      const user = currentUser(req, db);
+      const readOnlyPaths = new Set([
+        "GET /api/bootstrap", "GET /api/me", "GET /api/customer-portal/orders",
+        "GET /api/customer-portal/dashboard", "GET /api/customer-portal/completions",
+        "GET /api/tv-dashboard", "GET /api/tv-viewer-token", "GET /api/schedule-events", "GET /api/users",
+      ]);
+      const loginOrLogout = (req.method === "POST" && ["/api/login", "/api/logout"].includes(url.pathname));
+      const mayManageCustomerUsers = req.method === "POST" && ["/api/users", "/api/users/delete"].includes(url.pathname)
+        && user && getPrimaryRole(user) === "owner";
+      if (!readOnlyPaths.has(`${req.method} ${url.pathname}`) && !loginOrLogout && !mayManageCustomerUsers) {
+        return send(res, 403, { error: "上游客户账号仅能查询本公司订单" });
+      }
+    }
     if (SAAS_ENABLED && !context?.platform && !context?.licenseActive
       && req.method !== "GET" && url.pathname !== "/api/login" && url.pathname !== "/api/logout") {
       return send(res, 402, { error: "公司授权已到期，当前仅允许查询、导出和数据取回" });
+    }
+    if (req.method === "GET" && url.pathname === "/api/schedule-events") {
+      const viewer = viewerFromToken(db, url.searchParams.get("viewerToken") || "");
+      if (!viewer || !["mobile-tv", "dispatch-board"].includes(viewer.audience)) return send(res, 401, { error: "看板身份已失效" });
+      let source = null;
+      if (isUpstreamCustomer) {
+        const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
+        if (!sourceTenant || !context.sourceCustomerId) return send(res, 403, { error: "客户公司档案未绑定" });
+        source = { tenantId: sourceTenant.tenantId, customerId: context.sourceCustomerId };
+      }
+      if (!tenantScheduleEvents.subscribe(context?.tenantId || "legacy", res, viewer.expiresAt, source)) return send(res, 503, { error: "实时连接繁忙" });
+      return;
     }
     if (req.method === "POST" && url.pathname === "/api/external/work-orders") {
       const context = requestContext.getStore();
@@ -3722,6 +3816,7 @@ async function handleApiWithTenant(req, res, url) {
         user: {
           id: user.id,
           tenantId: requestContext.getStore()?.tenantId || "legacy",
+          tenantType: requestContext.getStore()?.tenantType || "company",
           name: user.name,
           role: getPrimaryRole(user),
           roles: getUserRoles(user),
@@ -3729,7 +3824,9 @@ async function handleApiWithTenant(req, res, url) {
           roleNames: getUserRoles(user).map((role) => roles[role]),
           viewBoardCustomer: canViewRestrictedBoard(user),
         },
-        permissions: userPermissions(user),
+        permissions: requestContext.getStore()?.tenantType === "upstream_customer"
+          ? { editOrders: false, viewOrderFinancials: false, viewAuditLogs: false, viewTv: true, viewBoardCustomer: false, manageCustomerFeedback: false, manageOrderFulfillment: false }
+          : userPermissions(user),
         featureModules: requestContext.getStore()?.featureModules || FEATURE_MODULES.map((item) => item.key),
         featureCatalog: publicFeatureCatalog(requestContext.getStore()?.slug),
       });
@@ -3755,6 +3852,16 @@ async function handleApiWithTenant(req, res, url) {
     if (req.method === "GET" && url.pathname === "/api/tv-dashboard") {
       const viewer = tvViewerFromToken(db, url.searchParams.get("viewerToken"));
       if (SAAS_ENABLED && !viewer) return send(res, 401, { error: "看板身份已失效，请从公司系统重新打开" });
+      if (context?.tenantType === "upstream_customer") {
+        if (!context.sourceCustomerId) return send(res, 403, { error: "上游客户尚未绑定公司档案" });
+        const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
+        if (!sourceTenant) return send(res, 503, { error: "未来机械主租户未配置" });
+        const sourceDb = await withTenantDatabaseLock(sourceTenant, () => requestContext.run({ ...sourceTenant, trackSourceChanges: false }, () => readDb()));
+        const customerState = customerPortalSourceState(sourceDb, context.sourceCustomerId);
+        if (!customerState) return send(res, 403, { error: "上游客户公司档案已失效" });
+        const dashboard = customerPortalTvDashboard(buildTvDashboard(customerState, true, false, "all"));
+        return send(res, 200, { ...dashboard, sourceFiltersEnabled: false, companyName: context.name || "" });
+      }
       const sourceFiltersEnabled = context?.tenantId === "future-machinery";
       const requestedSource = ["factory", "platform"].includes(url.searchParams.get("source")) ? url.searchParams.get("source") : "all";
       const source = sourceFiltersEnabled ? requestedSource : "all";
@@ -3773,6 +3880,65 @@ async function handleApiWithTenant(req, res, url) {
         sourceFiltersEnabled,
         companyName: requestContext.getStore()?.name || "",
       });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/customer-portal/orders") {
+      if (context?.tenantType !== "upstream_customer" || !context.sourceCustomerId) return send(res, 403, { error: "仅上游客户租户可查询客户订单" });
+      const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
+      if (!sourceTenant) return send(res, 503, { error: "未来机械主租户未配置" });
+      const sourceDb = await withTenantDatabaseLock(sourceTenant, () => requestContext.run({ ...sourceTenant, trackSourceChanges: false }, () => readDb()));
+      const period = String(url.searchParams.get("period") || "month");
+      return send(res, 200, { period: ["day", "three-days", "week", "month"].includes(period) ? period : "month", orders: customerPortalOrders(sourceDb, context.sourceCustomerId, period) });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/customer-portal/dashboard") {
+      if (context?.tenantType !== "upstream_customer" || !context.sourceCustomerId) return send(res, 403, { error: "仅上游客户租户可查看客户看板" });
+      const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
+      if (!sourceTenant) return send(res, 503, { error: "未来机械主租户未配置" });
+      const sourceDb = await withTenantDatabaseLock(sourceTenant, () => requestContext.run({ ...sourceTenant, trackSourceChanges: false }, () => readDb()));
+      const customerState = customerPortalSourceState(sourceDb, context.sourceCustomerId);
+      if (!customerState) return send(res, 403, { error: "上游客户公司档案已失效" });
+      const completionPeriod = String(url.searchParams.get("completionPeriod") || "today");
+      const completion = mobileCompletionData(customerState, completionPeriod, false);
+      if (!completion) return send(res, 400, { error: "完工统计时间范围不正确" });
+      const data = enrich(customerState);
+      const activeWorkOrders = data.workOrders.filter(customerPortalWorkOrderIsActive);
+      const workOrders = activeWorkOrders.map(({ drawings, ...workOrder }) => ({
+        ...workOrder,
+        status: customerPortalWorkOrderStatus(workOrder),
+      }));
+      return send(res, 200, {
+        active: activeWorkOrders.length,
+        finished: completion.count,
+        overdue: data.workOrders.filter((workOrder) => workOrder.overdue).length,
+        openExceptions: customerState.exceptions.filter((item) => item.status !== "已解决").length,
+        workOrders,
+      });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/customer-portal/completions") {
+      if (context?.tenantType !== "upstream_customer" || !context.sourceCustomerId) return send(res, 403, { error: "仅上游客户可查询已完成订单" });
+      const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
+      if (!sourceTenant) return send(res, 503, { error: "未来机械主租户未配置" });
+      const sourceDb = await withTenantDatabaseLock(sourceTenant, () => requestContext.run({ ...sourceTenant, trackSourceChanges: false }, () => readDb()));
+      const customerState = customerPortalSourceState(sourceDb, context.sourceCustomerId);
+      if (!customerState) return send(res, 403, { error: "上游客户公司档案已失效" });
+      const period = String(url.searchParams.get("period") || "today");
+      const result = mobileCompletionData(customerState, period, true);
+      if (!result) return send(res, 400, { error: "完工统计时间范围不正确" });
+      const items = result.items.map((item) => ({
+        id: item.id,
+        workNo: item.workNo || "",
+        orderNo: item.orderNo || "",
+        productName: item.productName || "",
+        customerName: item.customerName || "",
+        planQty: item.planQty,
+        quantityUnit: item.quantityUnit,
+        completedAt: item.completedAt,
+        status: item.status,
+        shippedAt: item.shippedAt || "",
+      }));
+      return send(res, 200, { period: result.period, from: result.from, to: result.to, count: result.count, items });
     }
 
     const tvOrderDrawingsMatch = url.pathname.match(/^\/api\/tv-orders\/([^/]+)\/drawings$/);
@@ -3923,11 +4089,12 @@ async function handleApiWithTenant(req, res, url) {
         await writeDb(db);
       }
       const scanUrl = `${QR_BASE_URL.replace(/\/$/, "")}/scan.html?routeToken=${encodeURIComponent(route.qrToken)}`;
-      const svg = makeQrSvg(scanUrl);
+      const tenantScanUrl = SAAS_ENABLED ? `${scanUrl}&company=${encodeURIComponent(context.slug)}` : scanUrl;
+      const svg = makeQrSvg(tenantScanUrl);
       res.writeHead(200, {
         "Content-Type": "image/svg+xml; charset=utf-8",
         "Cache-Control": "no-store",
-        "X-QR-Content": encodeURIComponent(scanUrl),
+        "X-QR-Content": encodeURIComponent(tenantScanUrl),
       });
       res.end(svg);
       return;
@@ -4060,6 +4227,20 @@ async function handleApiWithTenant(req, res, url) {
       user = viewer.user;
     } else user = currentUser(req, db);
     if (!user) return send(res, 401, { error: "请先登录" });
+    if (req.method === "GET" && url.pathname === "/api/report-context") {
+      const route = db.routes.find((item) => item.id === url.searchParams.get("routeId"));
+      if (!route) return send(res, 404, { error: "工序不存在" });
+      const permission = canReportProcess(user, route);
+      if (!permission.ok) return send(res, 403, { error: permission.error });
+      const outsourceError = await outsourceWorkOrderPermissionError(db, route.workOrderId, route.processName === "质检" ? "quality" : "progress");
+      if (outsourceError) return send(res, 403, { error: outsourceError });
+      const workOrder = db.workOrders.find((item) => item.id === route.workOrderId);
+      if (!workOrder) return send(res, 404, { error: "工单不存在" });
+      const order = db.orders.find((item) => item.id === workOrder.orderId);
+      const routes = db.routes.filter((item) => item.workOrderId === workOrder.id && item.processName !== "质检" && item.routeType !== "rework")
+        .map(({ id, processName, sequence, workOrderId }) => ({ id, processName, sequence, workOrderId }));
+      return send(res, 200, { route: enrichRoute(db, route), workOrder: { workNo: workOrder.workNo, productName: workOrder.productName, source: workOrder.source, order: { quantityUnit: order?.quantityUnit } }, routes });
+    }
     if (req.method === "GET" && url.pathname === "/api/dispatch-board/report-context") {
       const route = db.routes.find((item) => item.id === url.searchParams.get("routeId"));
       if (!route) return send(res, 404, { error: "工序不存在" });
@@ -4226,6 +4407,7 @@ async function handleApiWithTenant(req, res, url) {
         user: {
           ...user,
           tenantId: requestContext.getStore()?.tenantId || "legacy",
+          tenantType: requestContext.getStore()?.tenantType || "company",
           role: getPrimaryRole(user),
           roles: getUserRoles(user),
           roleName: roles[getPrimaryRole(user)],
@@ -4233,7 +4415,9 @@ async function handleApiWithTenant(req, res, url) {
           viewBoardCustomer: canViewRestrictedBoard(user),
         },
         roles,
-        permissions: userPermissions(user),
+        permissions: requestContext.getStore()?.tenantType === "upstream_customer"
+          ? { editOrders: false, viewOrderFinancials: false, viewAuditLogs: false, viewTv: true, viewBoardCustomer: false, manageCustomerFeedback: false, manageOrderFulfillment: false }
+          : userPermissions(user),
         featureModules: requestContext.getStore()?.featureModules || FEATURE_MODULES.map((item) => item.key),
         featureCatalog: publicFeatureCatalog(requestContext.getStore()?.slug),
       });
@@ -4246,6 +4430,15 @@ async function handleApiWithTenant(req, res, url) {
       return send(res, 200, { ok: true });
     }
     if (req.method === "GET" && url.pathname === "/api/bootstrap") {
+      if (context?.tenantType === "upstream_customer") {
+        return send(res, 200, {
+          companyName: context.name || "",
+          featureModules: context.featureModules || [],
+          featureCatalog: publicFeatureCatalog(context.slug),
+          permissions: { viewTv: true, editOrders: false, viewOrderFinancials: false },
+          customers: [], orders: [], workOrders: [], routes: [], exceptions: [], users: [],
+        });
+      }
       const data = enrich(db);
       const features = new Set(requestContext.getStore()?.featureModules || (SAAS_ENABLED
         ? FEATURE_MODULES.map((item) => item.key)
@@ -4467,6 +4660,22 @@ async function handleApiWithTenant(req, res, url) {
       const tasks = db.routes
         .filter((route) => route.status !== "已完成" && canOperateRoute(user, route).ok)
         .map((r) => ({ ...enrichRoute(db, r), workOrder: data.workOrders.find((w) => w.id === r.workOrderId) }));
+      if (SAAS_ENABLED && process.env.SAAS_SCOPED_TASK_SHADOW === "1" && normalizedRowPools.has(getTenantPool(context))) {
+        try {
+          const snapshot = await readTenantTaskSnapshot(getTenantPool(context), user.id, canOperateRoute);
+          if (snapshot) {
+            const scopedData = enrich(snapshot.state);
+            const scopedTasks = snapshot.state.routes
+              .filter((route) => route.status !== "已完成" && canOperateRoute(snapshot.user, route).ok)
+              .map((route) => ({ ...enrichRoute(snapshot.state, route), workOrder: scopedData.workOrders.find((item) => item.id === route.workOrderId) }));
+            const differences = taskDifferencePaths(tasks, scopedTasks);
+            if (differences.length) console.warn("租户任务范围读取影子校验不一致", differences.join(", "));
+            else console.info("租户任务范围读取影子校验一致");
+          }
+        } catch (error) {
+          console.warn("租户任务范围读取影子校验失败", error.code || error.name);
+        }
+      }
       return send(res, 200, { tasks });
     }
 
@@ -4511,6 +4720,10 @@ async function handleApiWithTenant(req, res, url) {
       if (!getUserRoles(user).some((role) => ["admin", "manager", "owner"].includes(role))) return send(res, 403, { error: "无权维护员工" });
       const body = await parseBody(req);
       const userRoles = normalizeRoles(Array.isArray(body.roles) ? body.roles : body.role);
+      if (SAAS_ENABLED && requestContext.getStore()?.tenantType === "upstream_customer"
+        && (getPrimaryRole(user) !== "owner" || userRoles.length !== 1 || userRoles[0] !== "worker")) {
+        return send(res, 403, { error: "上游客户管理员只能创建本公司的只读成员" });
+      }
       const name = String(body.name || "").trim();
       const phone = String(body.phone || "").trim();
       const requestedPassword = String(body.password || "");
@@ -4543,6 +4756,15 @@ async function handleApiWithTenant(req, res, url) {
       return send(res, 200, { ok: true });
     }
 
+    if (req.method === "GET" && url.pathname === "/api/users") {
+      if (SAAS_ENABLED && requestContext.getStore()?.tenantType === "upstream_customer" && getPrimaryRole(user) !== "owner") {
+        return send(res, 403, { error: "仅客户管理员可管理本公司成员" });
+      }
+      return send(res, 200, { users: db.users.filter((item) => item.active !== false).map((item) => ({
+        id: item.id, name: item.name, phone: item.phone, role: getPrimaryRole(item),
+      })) });
+    }
+
     if (req.method === "POST" && url.pathname === "/api/users/update-role") {
       if (!getUserRoles(user).some((role) => ["admin", "manager", "owner"].includes(role))) return send(res, 403, { error: "无权修改员工角色" });
       const body = await parseBody(req);
@@ -4573,6 +4795,10 @@ async function handleApiWithTenant(req, res, url) {
       const target = db.users.find((u) => u.id === body.userId && u.active !== false);
       if (!target) return send(res, 404, { error: "员工不存在" });
       if (target.id === user.id) return send(res, 400, { error: "不能删除当前登录账号" });
+      if (SAAS_ENABLED && requestContext.getStore()?.tenantType === "upstream_customer"
+        && (getPrimaryRole(user) !== "owner" || getPrimaryRole(target) !== "worker")) {
+        return send(res, 403, { error: "客户管理员只能移除本公司的只读成员" });
+      }
       const deletedAt = new Date().toISOString();
       const deletedSnapshot = {
         id: target.id,
@@ -5150,6 +5376,11 @@ async function handleApiWithTenant(req, res, url) {
       const proxyReport = url.pathname === "/api/dispatch-board/report";
       const submissionId = String(body.submissionId || "");
       const submissionHash = crypto.createHash("sha256").update(JSON.stringify(body)).digest("hex");
+      let reportId = "";
+      if (!proxyReport && body.submissionId !== undefined) {
+        if (!/^[a-zA-Z0-9-]{16,80}$/.test(submissionId)) return send(res, 400, { error: "报工提交标识无效" });
+        reportId = `rep_${crypto.createHash("sha256").update(JSON.stringify([user.id, route.id, submissionId])).digest("hex")}`;
+      }
       if (proxyReport) {
         if (!/^[a-zA-Z0-9-]{16,80}$/.test(submissionId)) return send(res, 400, { error: "报工提交标识无效" });
         const previous = db.reports.find((item) => item.dispatchSubmissionId === submissionId && item.reporterId === user.id);
@@ -5171,6 +5402,13 @@ async function handleApiWithTenant(req, res, url) {
       const permission = proxyReport ? { ok: true } : canReportProcess(user, route);
       if (!permission.ok) return send(res, 403, { error: permission.error });
       if (proxyReport && !canManage(user)) return send(res, 403, { error: "无权代报工" });
+      if (reportId) {
+        const previous = db.reports.find((item) => item.id === reportId);
+        if (previous) {
+          if (previous.submissionHash !== submissionHash) return send(res, 409, { error: "该提交已处理，请重新发起报工" });
+          return send(res, 200, { ok: true, route: previous.submissionRouteResult, report: previous });
+        }
+      }
       const beforeStatus = route.status;
       const isQuality = route.processName === "质检";
       const reportWorkOrder = db.workOrders.find((item) => item.id === route.workOrderId);
@@ -5254,7 +5492,7 @@ async function handleApiWithTenant(req, res, url) {
       if (route.status === "已完成") route.completedAt = route.lastReportedAt;
       const schedule = reportSchedule(route, route.lastReportedAt);
       const report = {
-        id: id("rep"),
+        id: reportId || id("rep"),
         routeId: route.id,
         workOrderId: route.workOrderId,
         reporterId: user.id,
@@ -5361,6 +5599,10 @@ async function handleApiWithTenant(req, res, url) {
         reworkQty: report.reworkQty,
       });
       if (proxyReport) appendAudit(db, user, "dispatch-report-create", "report", report.id, { routeId: route.id, submissionId, managerId: user.id });
+      if (reportId) {
+        report.submissionHash = submissionHash;
+        report.submissionRouteResult = { ...route };
+      }
       await writeDb(db);
       setTimeout(() => void processPlatformWebhooks(), 50);
       return send(res, 200, { ok: true, route, report, ...(proxyReport ? { dashboard: buildTvDashboard(db, true, false, ["factory", "platform"].includes(body.source) ? body.source : "all") } : {}) });
@@ -5569,13 +5811,20 @@ async function serveTenantUpload(req, res) {
   try {
     const tenant = await resolveRequestTenant(req, res, url);
     if (!tenant) return;
+    if (!req.saasUserId && !req.saasFileTenantId) return send(res, 401, { error: "请先登录" });
     return withTenantDatabaseLock(tenant, () => requestContext.run(tenant, async () => {
       const db = await readDb();
+      if (tenant.tenantType === "upstream_customer") return send(res, 403, { error: "无权访问附件" });
+      if (req.saasUserId && !currentUser(req, db)) return send(res, 401, { error: "登录会话已失效" });
       let pathname;
       try {
         pathname = decodeURIComponent(url.pathname);
       } catch {
         return send(res, 400, { error: "文件路径无效" });
+      }
+      const tenantPrefix = `/uploads/tenants/${tenant.tenantId}/`;
+      if (!pathname.startsWith(tenantPrefix) && !(tenant.slug === "future-machinery" && pathname.startsWith("/uploads/") && !pathname.startsWith("/uploads/tenants/"))) {
+        return send(res, 403, { error: "无权访问附件" });
       }
       const referenced = [...(db.attachments || []), ...(db.drawings || [])].some((item) =>
         [item.url, item.thumbnailUrl, item.previewUrl].includes(pathname));
@@ -5598,6 +5847,9 @@ async function serveTenantUpload(req, res) {
 }
 
 const server = http.createServer((req, res) => {
+  if (SAAS_ENABLED && new URL(req.url, "http://localhost").pathname.toLowerCase().startsWith("/uploads/")) {
+    return serveTenantUpload(req, res);
+  }
   if (req.url.startsWith("/api/")) {
     const pathname = new URL(req.url, "http://localhost").pathname;
     if (req.method === "POST" && pathname === "/api/orders/update") {

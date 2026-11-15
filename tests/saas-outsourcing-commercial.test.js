@@ -91,6 +91,6 @@ test("admin and task interfaces expose cycle thresholds, progress, payout record
   assert.ok(backend.includes("/reports/"));
   assert.ok(miniOutsourcing.includes("previewReportImage"));
   assert.ok(miniOutsourcing.includes("productionValueText"));
-  assert.ok(miniReport.includes("外派工序完工报工必须上传至少一张现场照片"));
+  assert.ok(backend.includes("外协工序完工报工必须上传至少一张现场照片"));
   assert.ok(miniReport.includes("routeId: this.data.routeId, workOrderId"));
 });

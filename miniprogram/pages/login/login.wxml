@@ -3,15 +3,15 @@
   <view class="login-overlay"></view>
   <view class="card login-card">
     <view class="title">宁波未来机械工单系统</view>
-    <view class="muted intro">登录后按岗位进入任务报工、生产看板和异常处理。</view>
+    <view class="muted intro">登录后按账号权限进入订单查询、生产任务和看板。</view>
 
     <view class="field">
-      <text class="label">公司标识</text>
+      <text class="label">公司代码</text>
       <input
         class="text-input"
         value="{{companySlug}}"
         bindinput="onCompanySlug"
-        placeholder="请输入公司标识"
+        placeholder="请输入公司代码"
         placeholder-class="input-placeholder"
       />
     </view>

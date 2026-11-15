@@ -64,3 +64,10 @@ test("each tenant gets a distinct database pool", () => {
   assert.notEqual(router.getPool({ slug: "future-machinery" }), router.getPool({ slug: "xrjx" }));
   assert.equal(router.getPool({ slug: "xrjx" }).config.database, "tenant_xrjx");
 });
+
+test("tenant connection limit is configurable and rejects invalid limits", () => {
+  const args = { mysql: { createPool: (config) => ({ config }) }, configs: { "future-machinery": validConfig } };
+  const router = createTenantPoolRouter({ ...args, connectionLimit: 2 });
+  assert.equal(router.getPool({ slug: "future-machinery" }).config.connectionLimit, 2);
+  assert.throws(() => createTenantPoolRouter({ ...args, connectionLimit: 1 }), /连接数/);
+});

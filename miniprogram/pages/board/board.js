@@ -3,7 +3,7 @@ const processStyle = require("../../utils/process-style");
 const tvToken = require("../../utils/tv-token");
 
 function tagClass(status) {
-  if (status === "已完成") return "tag-ok";
+  if (["已完成", "已发货", "已开票"].includes(status)) return "tag-ok";
   if (status === "异常" || status === "返工") return "tag-danger";
   if (status === "生产中" || status === "进行中") return "tag-warn";
   return "";
@@ -13,6 +13,9 @@ Page({
   data: {
     summary: { active: 0, finished: 0, overdue: 0, exceptions: 0 },
     workOrders: [],
+    customerWorkOrders: [],
+    upstreamCustomer: false,
+    customerCompanyTitle: "客户公司订单进度",
     canViewTv: false,
     viewBoardCustomer: false,
     completionPeriod: "today",
@@ -29,13 +32,30 @@ Page({
       wx.redirectTo({ url: "/pages/login/login" });
       return;
     }
-    const tabBar = this.getTabBar && this.getTabBar();
-    if (tabBar) {
-      tabBar.setData({ selected: 1 });
-      tabBar.syncUser();
+    this.refreshAccountAndLoad();
+  },
+  async refreshAccountAndLoad() {
+    try {
+      const [user, bootstrap] = await Promise.all([api.refreshUser(), api.request("/api/bootstrap")]);
+      this.setData({
+        upstreamCustomer: user.tenantType === "upstream_customer",
+        customerCompanyTitle: this.formatCustomerCompanyTitle(bootstrap.companyName),
+      });
+      const tabBar = this.getTabBar && this.getTabBar();
+      if (tabBar) {
+        tabBar.setData({ selected: 0 });
+        tabBar.syncUser();
+      }
+      await this.load();
+      if (user.tenantType !== "upstream_customer") this.prepareTvViewerToken();
+    } catch (err) {
+      wx.showToast({ title: err.message, icon: "none" });
     }
-    this.load();
-    this.prepareTvViewerToken();
+  },
+  formatCustomerCompanyTitle(companyName) {
+    const name = String(companyName || "客户").trim();
+    const companyLabel = /(公司|厂|集团)$/.test(name) ? name : `${name}公司`;
+    return `${companyLabel}订单进度`;
   },
   async prepareTvViewerToken() {
     try {
@@ -44,6 +64,11 @@ Page({
   },
   async load() {
     try {
+      const user = api.getUser();
+      if (user.tenantType === "upstream_customer") {
+        await this.loadCustomerDashboard();
+        return;
+      }
       const [data, completion, account] = await Promise.all([
         api.request("/api/dashboard"),
         api.request(`/api/mobile/completions?period=${this.data.completionPeriod}`),
@@ -80,11 +105,48 @@ Page({
   openTv() {
     wx.navigateTo({ url: "/pages/tv/tv" });
   },
+  async loadCustomerDashboard() {
+    const data = await api.request(`/api/customer-portal/dashboard?completionPeriod=${this.data.completionPeriod}`);
+    const workOrders = (data.workOrders || []).map((workOrder) => {
+      const currentProcess = workOrder.currentProcess || workOrder.routes.find((route) => route.status !== "已完成")?.processName || "";
+      const routes = workOrder.routes.map((route) => {
+        const isCurrent = route.processName === currentProcess && route.status !== "已完成";
+        const isDone = route.status === "已完成";
+        return {
+          ...route,
+          color: processStyle.colorOf(route.processName),
+          segmentClass: `${isDone ? "done" : "todo"} ${isCurrent ? "current" : ""}`
+        };
+      });
+      return { ...workOrder, routes, quantityUnit: workOrder.order?.quantityUnit === "套" ? "套" : "件", tagClass: tagClass(workOrder.status) };
+    });
+    this.setData({
+      upstreamCustomer: true,
+      canViewTv: true,
+      customerWorkOrders: workOrders,
+      summary: { active: data.active, finished: data.finished, overdue: data.overdue, exceptions: data.openExceptions }
+    });
+  },
+  logout() {
+    wx.showModal({
+      title: "退出登录",
+      content: "确定退出当前账号吗？",
+      success: (result) => {
+        if (!result.confirm) return;
+        api.logout();
+        wx.reLaunch({ url: "/pages/login/login" });
+      }
+    });
+  },
   async selectCompletionPeriod(e) {
     const index = Number(e.detail.value);
     const period = this.data.completionPeriods[index]?.value;
     if (!period || period === this.data.completionPeriod) return;
     this.setData({ completionPeriod: period, completionPeriodIndex: index });
+    if (api.getUser()?.tenantType === "upstream_customer") {
+      await this.load();
+      return;
+    }
     try {
       const completion = await api.request(`/api/mobile/completions?period=${period}`);
       this.setData({ "summary.finished": completion.count });

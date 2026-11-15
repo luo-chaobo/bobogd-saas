@@ -55,14 +55,18 @@ Page({
       wx.setStorageSync("work_user", data.user);
       wx.setStorageSync("last_login_credentials", { phone });
       getApp().globalData.user = data.user;
+      if (data.user.tenantType === "upstream_customer") {
+        wx.removeStorageSync("pending_report_route_id");
+        wx.removeStorageSync("pending_report_route_token");
+      }
       const pendingRouteId = wx.getStorageSync("pending_report_route_id");
-      if (pendingRouteId) {
+      if (pendingRouteId && data.user.tenantType !== "upstream_customer") {
         wx.removeStorageSync("pending_report_route_id");
         wx.redirectTo({ url: `/pages/report/report?routeId=${pendingRouteId}` });
         return;
       }
       const pendingRouteToken = wx.getStorageSync("pending_report_route_token");
-      if (pendingRouteToken) {
+      if (pendingRouteToken && data.user.tenantType !== "upstream_customer") {
         wx.removeStorageSync("pending_report_route_token");
         wx.redirectTo({ url: `/pages/report/report?routeToken=${encodeURIComponent(pendingRouteToken)}` });
         return;

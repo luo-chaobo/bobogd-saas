@@ -1,0 +1,9 @@
+node_modules/
+public/vendor/
+public/uploads/
+data/
+output/
+outputs/
+release-output/
+tv-apk/
+*.min.js

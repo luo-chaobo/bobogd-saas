@@ -136,3 +136,47 @@
 .page {
   padding-bottom: calc(120rpx + env(safe-area-inset-bottom));
 }
+
+.customer-board-title {
+  align-items: center;
+}
+
+.customer-logout {
+  display: block;
+  flex: 0 0 148rpx;
+  width: 148rpx;
+  min-width: 148rpx;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  color: #155e55;
+  background: #fff;
+  border: 1rpx solid #c8d8d6;
+  font-size: 22rpx;
+  line-height: 56rpx;
+  height: 56rpx;
+  white-space: nowrap;
+}
+
+.customer-logout::after {
+  border: 0;
+}
+
+.customer-board-title > view:first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.progress-track {
+  height: 12rpx;
+  margin-top: 12rpx;
+  overflow: hidden;
+  border-radius: 999rpx;
+  background: #eaecf0;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: #16856f;
+}

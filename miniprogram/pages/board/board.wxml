@@ -1,4 +1,41 @@
 <view class="page">
+  <block wx:if="{{upstreamCustomer}}">
+    <view class="card customer-board-head">
+      <view class="row customer-board-title">
+        <view><view class="name">{{customerCompanyTitle}}</view><view class="muted">仅显示本公司的订单进度</view></view>
+        <button class="customer-logout" bindtap="logout">退出登录</button>
+      </view>
+    </view>
+      <view class="metrics">
+        <view class="card metric"><view class="muted">生产中</view><view class="num">{{summary.active}}</view></view>
+        <view class="card metric completion-metric">
+          <view class="completion-heading"><view class="muted">已完成</view>
+            <picker mode="selector" range="{{completionPeriods}}" range-key="label" value="{{completionPeriodIndex}}" bindchange="selectCompletionPeriod">
+              <view class="period-picker-arrow" aria-label="选择完工时间范围">▼</view>
+            </picker>
+          </view>
+          <view class="num">{{summary.finished}}</view>
+        </view>
+        <view class="card metric"><view class="muted">延期</view><view class="num danger">{{summary.overdue}}</view></view>
+        <view class="card metric"><view class="muted">异常</view><view class="num danger">{{summary.exceptions}}</view></view>
+      </view>
+      <button wx:if="{{canViewTv}}" class="btn tv-btn" bindtap="openTv">横屏查看大屏看板</button>
+      <view class="card" wx:for="{{customerWorkOrders}}" wx:key="id">
+        <view class="row">
+          <view><view class="name">{{item.productName}}</view><view class="muted">{{item.workNo}} / {{item.customer.name}} / 数量 {{item.planQty}} {{item.quantityUnit}} / 交期 {{item.order.dueDate}}</view></view>
+          <view class="tag {{item.tagClass}}">{{item.status}}</view>
+        </view>
+        <view class="process-track">
+          <view wx:for="{{item.routes}}" wx:for-item="route" wx:key="id" class="process-segment {{route.segmentClass}}">
+            <view class="segment-bar" style="background: {{route.color}};"></view>
+            <view class="segment-name">{{route.processName}}</view>
+          </view>
+        </view>
+        <view class="muted">当前工序：{{item.currentProcess || '-'}} / {{item.progress}}%</view>
+      </view>
+      <view wx:if="{{customerWorkOrders.length === 0}}" class="card empty">本公司当前没有生产中的工单</view>
+  </block>
+  <block wx:else>
   <view class="metrics">
     <view class="card metric">
       <view class="muted">生产中</view>
@@ -44,4 +81,5 @@
     </view>
     <view class="muted">当前工序：{{item.currentProcess || "-"}} / {{item.progress}}%</view>
   </view>
+  </block>
 </view>

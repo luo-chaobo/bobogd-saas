@@ -156,8 +156,8 @@ Page({
     try {
       // 岗位可能已由主管在后台调整，进入报工页时必须使用服务器最新账号信息。
       const user = await api.refreshUser();
-      const data = await api.request("/api/bootstrap");
-      const route = data.routes.find((r) => r.id === this.data.routeId);
+      const data = await api.request(`/api/report-context?routeId=${encodeURIComponent(this.data.routeId)}`);
+      const route = data.route;
       if (!route) {
         wx.showToast({ title: "工序不存在", icon: "none" });
         return;
@@ -167,7 +167,7 @@ Page({
         wx.showToast({ title: permissionError, icon: "none", duration: 2500 });
         return;
       }
-      const workOrder = data.workOrders.find((w) => w.id === route.workOrderId) || {};
+      const workOrder = data.workOrder || {};
       const unit = quantityUnit(workOrder.order?.quantityUnit);
       const isOutsource = workOrder.source === "saas-outsourcing";
       if (route.status === "待开始" && (route.processName === "质检" || isOutsource)) {
@@ -291,7 +291,7 @@ Page({
           try {
             const uploaded = await api.request("/api/upload", {
               method: "POST",
-              data: { dataUrl: `data:image/jpeg;base64,${res.data}`, name: this.data.imageName || "现场图片.jpg" }
+              data: { dataUrl: `data:image/jpeg;base64,${res.data}`, name: this.data.imageName || "现场图片.jpg", routeId: this.data.routeId, workOrderId: this.data.task?.workOrderId || "" }
             });
             resolve([uploaded.url]);
           } catch (err) {
@@ -336,7 +336,8 @@ Page({
     this.startProduction(this.data.routeId);
   },
   async submit() {
-    if (this.data.exceptionSubmitting) return;
+    if (this.data.exceptionSubmitting || this._reportSubmitting || this._reportSubmitted) return;
+    this._reportSubmitting = true;
     try {
       if (!this.data.task || this.data.task.status !== "进行中") {
         wx.showToast({ title: "只有进行中的工序才能报工", icon: "none" });
@@ -359,8 +360,16 @@ Page({
       } else if (Number(form.completedQty) < 1) {
         throw new Error("完成数量必须大于 0");
       }
-      const images = await this.uploadSelectedImage();
-      await api.request("/api/report", { method: "POST", data: { routeId: this.data.routeId, ...this.data.form, images } });
+      const currentUser = api.getUser();
+      const fingerprint = JSON.stringify([currentUser?.tenantId, currentUser?.id, this.data.routeId, this.data.form, this.data.imagePath]);
+      if (!this._pendingReport || this._pendingReport.fingerprint !== fingerprint) {
+        const submissionId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`.padEnd(16, "0");
+        this._pendingReport = { fingerprint, submissionId, images: null };
+      }
+      if (!this._pendingReport.images) this._pendingReport.images = await this.uploadSelectedImage();
+      await api.request("/api/report", { method: "POST", data: { routeId: this.data.routeId, ...this.data.form, images: this._pendingReport.images, submissionId: this._pendingReport.submissionId } });
+      this._reportSubmitted = true;
+      this._pendingReport = null;
       wx.showToast({ 
         title: "报工成功", icon: "success", duration: 1500
          });
@@ -383,6 +392,8 @@ Page({
         );
     } catch (err) {
       wx.showToast({ title: err.message, icon: "none" });
+    } finally {
+      this._reportSubmitting = false;
     }
   }
 });

@@ -1054,6 +1054,18 @@ function syncCarousel(settings) {
 }
 
 load();
+if (viewerToken() && typeof EventSource !== "undefined") {
+  const events = new EventSource(`/api/schedule-events?${new URLSearchParams({ viewerToken: viewerToken() })}`);
+  let refreshTimer;
+  const refreshSchedule = () => {
+    clearTimeout(refreshTimer);
+    tvState.loadGeneration += 1;
+    refreshTimer = setTimeout(() => load(), 100);
+  };
+  events.addEventListener("schedule", refreshSchedule);
+  events.addEventListener("ready", refreshSchedule);
+  window.addEventListener("pagehide", () => { clearTimeout(refreshTimer); events.close(); });
+}
 document.addEventListener("click", (event) => {
   const editModal = event.target.closest(".dispatch-edit-backdrop");
   if (editModal) {

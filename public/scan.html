@@ -36,6 +36,7 @@
     <script>
       const params = new URLSearchParams(location.search);
       const routeToken = params.get("routeToken") || params.get("token") || "";
+      const company = params.get("company") || "";
       const statusNode = document.getElementById("scanStatus");
       const openBtn = document.getElementById("openApp");
 
@@ -45,7 +46,7 @@
           return;
         }
         try {
-          const res = await fetch(`/api/qr/resolve?routeToken=${encodeURIComponent(routeToken)}`);
+          const res = await fetch(`/api/qr/resolve?routeToken=${encodeURIComponent(routeToken)}${company ? `&company=${encodeURIComponent(company)}` : ""}`);
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || "二维码无效");
           statusNode.innerHTML = `

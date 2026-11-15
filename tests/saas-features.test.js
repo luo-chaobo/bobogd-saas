@@ -29,6 +29,9 @@ test("business API routes resolve to a module while platform and login routes re
   assert.equal(featureForApiPath("/api/orders/update"), "orders");
   assert.equal(featureForApiPath("/api/reports/management-export"), "reports");
   assert.equal(featureForApiPath("/api/platform-orders/confirm"), "orders");
+  assert.equal(featureForApiPath("/api/report-context"), "dispatch");
+  assert.equal(featureForApiPath("/api/schedule-events"), "dashboard");
+  assert.equal(featureForApiPath("/api/customer-portal/orders"), "orders");
   assert.equal(featureForApiPath("/api/platform/tenants"), null);
   assert.equal(featureForApiPath("/api/login"), null);
   assert.equal(isKnownUngatedApiPath("/api/bootstrap"), true);

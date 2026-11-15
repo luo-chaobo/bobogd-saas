@@ -21,8 +21,10 @@ Component({
       const companySlug = wx.getStorageSync("work_company_slug") || "future-machinery";
       const primaryTenant = companySlug === "future-machinery";
       const featureModules = wx.getStorageSync("work_feature_modules") || [];
-      const visibleItems = this.data.items.filter((item) => featureModules.includes(item.featureKey)
-        && (!item.primaryOnly || primaryTenant));
+      const visibleItems = user.tenantType === "upstream_customer"
+        ? [{ pagePath: "/pages/board/board", text: "看板" }]
+        : this.data.items.filter((item) => featureModules.includes(item.featureKey)
+          && (!item.primaryOnly || primaryTenant));
       this.setData({
         visibleItems
       });

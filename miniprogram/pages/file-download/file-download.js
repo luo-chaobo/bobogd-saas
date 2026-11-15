@@ -15,8 +15,11 @@ function safeFileName(value) {
 function validDrawingUrl(value) {
   const baseUrl = config.apiBaseUrl.replace(/\/$/, "");
   const prefix = `${baseUrl}/uploads/drawings/`;
-  const cleanUrl = String(value || "").split("?")[0].toLowerCase();
-  return String(value || "").startsWith(prefix) && (cleanUrl.endsWith(".dwg") || cleanUrl.endsWith(".dxf"));
+  const cleanUrl = String(value || "").split("?")[0];
+  const tenantPrefix = `${baseUrl}/uploads/tenants/`;
+  const suffix = cleanUrl.startsWith(prefix) ? cleanUrl.slice(prefix.length)
+    : cleanUrl.startsWith(tenantPrefix) ? cleanUrl.slice(tenantPrefix.length).replace(/^[a-zA-Z0-9_-]+\/drawings\//, "") : "";
+  return /^[a-zA-Z0-9_-]+\.(dwg|dxf)$/i.test(suffix);
 }
 
 Page({

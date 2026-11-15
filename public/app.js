@@ -4,6 +4,9 @@ const state = {
   dashboardSource: "all",
   orderSourceChannel: "",
   mobileTab: "tasks",
+  customerPortalPeriod: "month",
+  customerPortalOrders: [],
+  customerPortalLoading: false,
   data: null,
   dataRevision: 0,
   previewFiles: [],
@@ -251,6 +254,7 @@ async function refresh() {
     if (state.user.tenantId !== "future-machinery") state.dashboardSource = "all";
     await refreshOutsourcingBadges();
     startOutsourcingBadgePolling();
+    if (state.user.tenantType === "upstream_customer") await loadCustomerPortalOrders(state.customerPortalPeriod);
     render();
   } catch (error) {
     if (!["请先登录", "登录会话已失效"].includes(error.message)) throw error;
@@ -271,9 +275,9 @@ function loginPage() {
     <main class="login-shell">
       <section class="login-box">
         <h1>宁波未来机械工单系统</h1>
-        <p>用于订单工单、工序派发、现场报工、异常处理和生产看板的统一管理平台。</p>
+        <p>登录后按账号权限进入订单查询、生产任务和看板。</p>
         <form id="loginForm" autocomplete="on">
-          <label class="field"><span>公司标识</span><input id="companySlug" name="organization" autocomplete="organization" value="${escapeHtml(authStorage.getItem("work_company_slug") || "future-machinery")}" /></label>
+          <label class="field"><span>公司代码</span><input id="companySlug" name="organization" autocomplete="organization" value="${escapeHtml(authStorage.getItem("work_company_slug") || "future-machinery")}" /></label>
           <label class="field"><span>手机号</span><input id="phone" name="username" type="tel" autocomplete="username" placeholder="请输入登录手机号" /></label>
           <label class="field"><span>密码</span><input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" /></label>
           <button class="btn" id="loginBtn" type="submit">登录</button>
@@ -1980,6 +1984,7 @@ function auditLogsPage(data) {
 
 function mobileShell(embedded = false) {
   const data = state.data;
+  const isUpstreamCustomer = state.user?.tenantType === "upstream_customer";
   return `
     <div class="mobile-shell">
       <div class="phone">
@@ -1991,9 +1996,9 @@ function mobileShell(embedded = false) {
           <button class="phone-logout" data-action="logout">切换账号</button>
         </header>
         <nav class="phone-tabs">
-          <button class="${state.mobileTab === "tasks" ? "active" : ""}" data-mobile="tasks">我的任务</button>
-          <button class="${state.mobileTab === "board" ? "active" : ""}" data-mobile="board">看板</button>
-          <button class="${state.mobileTab === "exceptions" ? "active" : ""}" data-mobile="exceptions">异常</button>
+          ${isUpstreamCustomer
+            ? `<button class="${state.mobileTab === "orders" ? "active" : ""}" data-mobile="orders">订单查询</button><button class="${state.mobileTab === "board" ? "active" : ""}" data-mobile="board">看板</button>${state.user.role === "owner" ? `<button class="${state.mobileTab === "settings" ? "active" : ""}" data-mobile="settings">基础设置</button>` : ""}`
+            : `<button class="${state.mobileTab === "tasks" ? "active" : ""}" data-mobile="tasks">我的任务</button><button class="${state.mobileTab === "board" ? "active" : ""}" data-mobile="board">看板</button><button class="${state.mobileTab === "exceptions" ? "active" : ""}" data-mobile="exceptions">异常</button>`}
         </nav>
         <main class="phone-body">${mobileContent(data)}</main>
       </div>
@@ -2002,6 +2007,10 @@ function mobileShell(embedded = false) {
 }
 
 function mobileContent(data) {
+  if (state.user?.tenantType === "upstream_customer") {
+    if (state.mobileTab === "settings") return customerPortalSettings();
+    return customerPortalView(state.mobileTab === "board");
+  }
   if (state.mobileTab === "board") {
     const activeWorkOrders = data.workOrders.filter((item) => item.status !== "已完成");
     return `
@@ -2026,6 +2035,43 @@ function mobileContent(data) {
   return tasks.length
     ? tasks.map(taskCard).join("")
     : `<div class="card empty">当前没有待报工任务</div>`;
+}
+
+function customerPortalView(showBoard = false) {
+  const periods = [["day", "一天"], ["three-days", "三天"], ["week", "一星期"], ["month", "一个月"]];
+  const orders = state.customerPortalOrders;
+  return `
+    ${showBoard ? `<section class="card"><div class="task-title"><div><h3>本公司订单进度看板</h3><p class="muted">横屏查看工序进度、报工员工和订单指标</p></div><button class="btn" data-action="openCustomerTv">进入横屏看板</button></div></section>` : ""}
+    <section class="card">
+      <div class="task-title"><div><h3>${showBoard ? "订单进度" : "本公司订单查询"}</h3><p class="muted">仅显示 ${escapeHtml(state.data?.companyName || "本公司")} 的工单</p></div></div>
+      <div class="phone-tabs">${periods.map(([value, label]) => `<button class="${state.customerPortalPeriod === value ? "active" : ""}" data-customer-period="${value}">${label}</button>`).join("")}</div>
+      ${state.customerPortalLoading ? `<p class="muted">正在查询订单…</p>` : orders.length ? orders.map((order) => `
+        <article class="card customer-order-card"><div class="task-title"><div><h3>${escapeHtml(order.productName || "订单")}</h3><p class="muted">${escapeHtml(order.orderNo)} / 工单 ${escapeHtml(order.workNo)}</p></div>${tag(order.status)}</div>
+          <p>数量：${order.planQty} ${escapeHtml(order.quantityUnit)}　进度：${order.progress}%</p><p>当前工序：${escapeHtml(order.routes.find((route) => route.status !== "已完成")?.processName || "已完成")}</p><p>交期：${escapeHtml(order.dueDate || "未设置")}　发货：${escapeHtml(order.shippedAt ? "已发货" : "未发货")}</p>
+          <div class="progress-track"><span style="width:${order.progress}%"></span></div>
+        </article>`).join("") : `<p class="muted">所选时间范围内没有订单</p>`}
+    </section>`;
+}
+
+function customerPortalSettings() {
+  return `<section class="card"><h3>基础设置 · 用户管理</h3><p class="muted">客户管理员可为本公司创建只读成员账号。</p>
+    <label class="field"><span>姓名</span><input id="portalUserName" /></label><label class="field"><span>手机号</span><input id="portalUserPhone" inputmode="tel" /></label><label class="field"><span>初始密码</span><input id="portalUserPassword" type="password" autocomplete="new-password" /></label><button class="btn" data-action="createPortalUser">创建只读成员</button>
+  </section>`;
+}
+
+async function loadCustomerPortalOrders(period = state.customerPortalPeriod) {
+  state.customerPortalPeriod = period;
+  state.customerPortalLoading = true;
+  render();
+  try {
+    const result = await api(`/api/customer-portal/orders?period=${encodeURIComponent(period)}`);
+    state.customerPortalOrders = result.orders || [];
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    state.customerPortalLoading = false;
+    render();
+  }
 }
 
 function taskCard(t) {
@@ -2187,6 +2233,7 @@ function render() {
   if (isShopWorkerRole(state.user.role) && state.view !== "mobile") {
     state.view = "mobile";
   }
+  if (state.user.tenantType === "upstream_customer") state.view = "mobile";
   if (userRoles(state.user).length === 1 && userRoles(state.user)[0] === "driver") state.view = "deliveries";
   root.innerHTML = `${state.view === "mobile" ? mobileShell() : adminShell()}${filePreviewModal()}`;
   bindEvents();
@@ -2273,16 +2320,18 @@ function bindLogin() {
   el("loginForm").onsubmit = async (event) => {
     event.preventDefault();
     try {
-      const companySlug = String(el("companySlug").value || "").trim().toLowerCase();
-      if (!/^[a-z0-9](?:[a-z0-9-]{1,98}[a-z0-9])?$/.test(companySlug)) throw new Error("公司标识格式无效");
-      authStorage.setItem("work_company_slug", companySlug);
+      const companyCode = String(el("companySlug").value || "").trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9-]{0,98}[a-z0-9]$/.test(companyCode)) throw new Error("公司代码须为 2–100 位小写字母、数字或连字符，且首尾不能为连字符");
+      authStorage.setItem("work_company_slug", companyCode);
       const data = await api("/api/login", { method: "POST", body: JSON.stringify({ phone: el("phone").value, password: el("password").value }) });
       state.user = data.user;
       if (data.sessionToken) authStorage.setItem("work_session", data.sessionToken);
       if (data.user.tenantId) authStorage.setItem("work_tenant_id", data.user.tenantId);
       authStorage.setItem("work_user", JSON.stringify(state.user));
       const pureDriver = userRoles(state.user).length === 1 && userRoles(state.user)[0] === "driver";
-      state.view = pureDriver ? "deliveries" : isShopWorkerRole(state.user.role) ? "mobile" : window.location.hash === "#outsourcing" ? "outsourcing" : "dashboard";
+      state.view = state.user.tenantType === "upstream_customer" || pureDriver || isShopWorkerRole(state.user.role)
+        ? "mobile" : window.location.hash === "#outsourcing" ? "outsourcing" : "dashboard";
+      if (state.user.tenantType === "upstream_customer") state.mobileTab = "orders";
       await refresh();
     } catch (err) {
       toast(err.message);
@@ -2314,10 +2363,17 @@ function bindEvents() {
     };
   });
   document.querySelectorAll("[data-mobile]").forEach((btn) => {
-    btn.onclick = () => {
+    btn.onclick = async () => {
       state.mobileTab = btn.dataset.mobile;
+      if (state.user?.tenantType === "upstream_customer" && ["orders", "board"].includes(state.mobileTab)) {
+        await loadCustomerPortalOrders(state.customerPortalPeriod);
+        return;
+      }
       render();
     };
+  });
+  document.querySelectorAll("[data-customer-period]").forEach((btn) => {
+    btn.onclick = () => loadCustomerPortalOrders(btn.dataset.customerPeriod);
   });
   ["reportsFrom", "reportsTo"].forEach((id) => {
     const input = el(id);
@@ -2746,6 +2802,24 @@ async function handleAction(action) {
       toast(err.message);
     }
   }
+  if (action === "openCustomerTv") {
+    try {
+      const data = await api("/api/tv-viewer-token");
+      window.open(`/tv.html?mobile=1&viewerToken=${encodeURIComponent(data.token)}`, "_blank");
+    } catch (err) { toast(err.message); }
+  }
+  if (action === "createPortalUser") {
+    try {
+      await api("/api/users", { method: "POST", body: JSON.stringify({
+        name: el("portalUserName").value,
+        phone: el("portalUserPhone").value,
+        password: el("portalUserPassword").value,
+        roles: ["worker"],
+      }) });
+      toast("只读成员账号已创建");
+      await refresh();
+    } catch (error) { toast(error.message); }
+  }
   if (action === "openDispatchBoard") {
     try {
       const data = await api("/api/dispatch-board-token");
@@ -2967,12 +3041,34 @@ function downloadCsv(fileName, csvText) {
   link.click();
 }
 
+const pendingReportRequests = new Map();
+
+async function submitReportOnce(payload, files, upload) {
+  const key = JSON.stringify([state.user?.tenantId, state.user?.id, payload.routeId]);
+  const fingerprint = JSON.stringify([payload, files.map(({ name, size, lastModified }) => [name, size, lastModified])]);
+  let pending = pendingReportRequests.get(key);
+  if (pending?.sending) return false;
+  if (!pending || pending.fingerprint !== fingerprint) {
+    const random = crypto.getRandomValues(new Uint8Array(16));
+    pending = { fingerprint, submissionId: Array.from(random, (value) => value.toString(16).padStart(2, "0")).join(""), sending: false };
+    pendingReportRequests.set(key, pending);
+  }
+  pending.sending = true;
+  try {
+    if (!pending.images) pending.images = await upload();
+    await api("/api/report", { method: "POST", body: JSON.stringify({ ...payload, images: pending.images, submissionId: pending.submissionId }) });
+    pendingReportRequests.delete(key);
+    return true;
+  } finally {
+    pending.sending = false;
+  }
+}
+
 async function submitReport(routeId) {
   try {
     const isQuality = Boolean(el(`inspected_${routeId}`));
     const route = (state.data?.routes || []).find((item) => item.id === routeId);
     const workOrder = (state.data?.workOrders || []).find((item) => item.id === route?.workOrderId);
-    const images = [];
     const file = el(`image_${routeId}`)?.files?.[0];
     const completedQty = isQuality ? (Number(el(`good_${routeId}`).value || 0)
       + (el(`disposition_${routeId}`).value === "让步接收" ? Number(el(`bad_${routeId}`).value || 0) : 0))
@@ -2982,14 +3078,7 @@ async function submitReport(routeId) {
       toast("外派工序完工报工必须上传至少一张现场照片");
       return;
     }
-    if (file) {
-      const dataUrl = await fileToDataUrl(file);
-      const uploaded = await api("/api/upload", { method: "POST", body: JSON.stringify({ dataUrl, name: file.name, routeId, workOrderId: route?.workOrderId }) });
-      images.push(uploaded.url);
-    }
-    await api("/api/report", {
-      method: "POST",
-      body: JSON.stringify({
+    if (!await submitReportOnce({
         routeId,
         completedQty: isQuality ? 0 : el(`done_${routeId}`).value,
         submittedQty: isQuality ? el(`submitted_${routeId}`).value : 0,
@@ -3002,9 +3091,12 @@ async function submitReport(routeId) {
         note: el(`note_${routeId}`).value,
         exceptionType: el(`exType_${routeId}`).value,
         exceptionDescription: el(`exDesc_${routeId}`).value,
-        images,
-      }),
-    });
+    }, file ? [file] : [], async () => {
+      if (!file) return [];
+      const dataUrl = await fileToDataUrl(file);
+      const uploaded = await api("/api/upload", { method: "POST", body: JSON.stringify({ dataUrl, name: file.name, routeId, workOrderId: route?.workOrderId }) });
+      return [uploaded.url];
+    })) return;
     toast("报工已提交");
     await refresh();
   } catch (err) {
@@ -3209,10 +3301,8 @@ async function submitQualityInspection() {
       toast("请选择返工工序");
       return;
     }
-    const images = await uploadImageFiles(el("qualityInspectionImages")?.files);
-    await api("/api/report", {
-      method: "POST",
-      body: JSON.stringify({
+    const files = Array.from(el("qualityInspectionImages")?.files || []);
+    if (!await submitReportOnce({
         routeId: candidate.qualityRoute.id,
         autoStartQuality: true,
         completedQty: 0,
@@ -3224,9 +3314,7 @@ async function submitQualityInspection() {
         issueRouteId,
         reworkTargetRouteId,
         exceptionDescription: description,
-        images,
-      }),
-    });
+    }, files, () => uploadImageFiles(files))) return;
     state.qualityInspection.workOrderId = "";
     toast("质检结果已提交");
     await refresh();

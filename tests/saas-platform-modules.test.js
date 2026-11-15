@@ -23,8 +23,20 @@ test("platform plans and tenant navigation use the shared feature catalog", () =
   assert.match(platform, /HTTP \$\{response\.status\}/);
   assert.match(app, /data\.featureCatalog \|\| \[\]/);
   assert.doesNotMatch(app, /const viewModules =/);
-  assert.match(html, /platform-admin\.js\?v=20261027-rebate-unpaid-forecast-v1/);
+  assert.match(html, /platform-admin\.js\?v=20261113-upstream-customer-portal/);
   assert.equal(FEATURE_MODULES.length, 11);
+});
+
+test("tenant creation opens for downstream accounts and loads upstream customers on demand", () => {
+  const platform = read("public/platform-admin.js");
+  const clickStart = platform.indexOf('document.getElementById("createTenantButton").addEventListener');
+  const typeChange = platform.indexOf('document.getElementById("createTenantType").addEventListener', clickStart);
+  const createHandler = platform.slice(clickStart, typeChange);
+  assert.ok(clickStart >= 0 && typeChange > clickStart);
+  assert.ok(createHandler.indexOf("createDialog.showModal()") >= 0);
+  assert.ok(!createHandler.includes("/api/platform/upstream-customers"));
+  assert.match(platform.slice(typeChange), /event\.target\.value === "upstream_customer"\) void loadUpstreamCustomers\(\)/);
+  assert.match(platform, /无法加载客户档案：\$\{error\.message\}/);
 });
 
 test("rebate API is registered and dispatch-board token context carries entitlement state", () => {

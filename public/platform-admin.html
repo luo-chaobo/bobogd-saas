@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>BOBO SaaS 平台管理</title>
-    <link rel="stylesheet" href="/platform-admin.css?v=20261025-outsourcing-rebate" />
+    <link rel="stylesheet" href="/platform-admin.css?v=20261113-tenant-kind-separation" />
   </head>
   <body>
     <main class="shell">
@@ -26,6 +26,11 @@
         </nav>
         <section id="tenantsPanel" class="panel admin-panel">
           <div class="section-head"><div><h2>租户管理</h2><p class="muted">查找公司、查看授权与数据库状态，打开详情维护套餐。</p></div><div class="toolbar"><button id="createTenantButton" class="button">新建租户</button><button id="refresh" class="button secondary">刷新</button></div></div>
+          <div class="tenant-kind-tabs" role="group" aria-label="租户类型">
+            <button class="tenant-kind-tab active" type="button" data-tenant-kind="downstream" aria-pressed="true">下游租户 <span id="downstreamTenantCount">0</span></button>
+            <button class="tenant-kind-tab" type="button" data-tenant-kind="upstream" aria-pressed="false">上游客户 <span id="upstreamTenantCount">0</span></button>
+            <button class="tenant-kind-tab" type="button" data-tenant-kind="platform" aria-pressed="false">平台主租户 <span id="platformTenantCount">0</span></button>
+          </div>
           <div class="filters">
             <label>搜索<input id="tenantSearch" type="search" placeholder="公司名称、标识或租户 ID" /></label>
             <label>公司状态<select id="tenantStatusFilter"><option value="">全部状态</option><option value="active">正常</option><option value="suspended">已暂停</option><option value="closed">已关闭</option></select></label>
@@ -75,7 +80,9 @@
           <section data-create-step="1" class="wizard-step">
             <div class="grid">
               <label>公司名称<input name="name" required /></label>
-              <label>公司标识<input name="slug" pattern="[A-Za-z0-9][A-Za-z0-9-]{1,98}[A-Za-z0-9]" required /></label>
+              <label>公司代码<input name="slug" pattern="[A-Za-z0-9][A-Za-z0-9-]{0,98}[A-Za-z0-9]" required /></label>
+              <label>租户类型<select name="tenantType" id="createTenantType"><option value="company">下游外协租户</option><option value="upstream_customer">上游客户租户</option></select></label>
+              <label id="sourceCustomerField" class="hidden">绑定未来机械客户档案<select name="sourceCustomerId" id="sourceCustomerSelect"><option value="">请选择客户档案</option></select></label>
               <label>管理员姓名<input name="adminName" required /></label>
               <label>管理员手机号<input name="adminPhone" inputmode="tel" required /></label>
               <label class="full">管理员初始密码<input name="adminPassword" type="password" minlength="8" autocomplete="new-password" required /></label>
@@ -91,6 +98,7 @@
             </div>
             <p class="hint">开户时会创建该租户的独立业务数据库。后续费用授权可在租户详情中单独追加。</p>
           </section>
+          <p id="createError" class="form-error" role="status" aria-live="polite"></p>
           <div class="modal-actions"><button id="createBack" type="button" class="button secondary hidden">上一步</button><button id="createNext" type="button" class="button">下一步</button><button id="createSubmit" class="button hidden">创建租户并授权</button></div>
         </form>
       </dialog>
@@ -108,6 +116,6 @@
       </dialog>
       <p id="message" role="status" aria-live="polite"></p>
     </main>
-    <script src="/platform-admin.js?v=20261027-rebate-unpaid-forecast-v1"></script>
+    <script src="/platform-admin.js?v=20261113-tenant-kind-label-cleanup"></script>
   </body>
 </html>

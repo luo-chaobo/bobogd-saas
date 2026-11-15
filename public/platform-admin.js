@@ -16,9 +16,11 @@ let modules = [];
 let releases = [];
 let rebatePeriods = [];
 let currentVersion = "";
+let activeTenantKind = "downstream";
 let resetPasswordTenant = null;
 let currentTenantDetails = null;
 let createStep = 1;
+let upstreamCustomerLoad = 0;
 
 function showMessage(text) {
   message.textContent = text;
@@ -75,6 +77,34 @@ function paymentText(value) {
   return { unpaid: "未收款", paid: "已收款", waived: "免费授权", not_required: "无需收款" }[value] || "—";
 }
 
+function tenantKind(tenant) {
+  if (tenant.slug === "future-machinery") return "platform";
+  return tenant.tenantType === "upstream_customer" ? "upstream" : "downstream";
+}
+
+function tenantKindName(kind) {
+  return { downstream: "下游租户", upstream: "上游客户", platform: "平台主租户" }[kind] || "租户";
+}
+
+function renderTenantKindTabs() {
+  const counts = {
+    downstream: tenants.filter((tenant) => tenantKind(tenant) === "downstream").length,
+    upstream: tenants.filter((tenant) => tenantKind(tenant) === "upstream").length,
+    platform: tenants.filter((tenant) => tenantKind(tenant) === "platform").length,
+  };
+  document.getElementById("downstreamTenantCount").textContent = counts.downstream;
+  document.getElementById("upstreamTenantCount").textContent = counts.upstream;
+  document.getElementById("platformTenantCount").textContent = counts.platform;
+  document.querySelectorAll("[data-tenant-kind]").forEach((button) => {
+    const active = button.dataset.tenantKind === activeTenantKind;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  const createButton = document.getElementById("createTenantButton");
+  createButton.textContent = activeTenantKind === "upstream" ? "新建上游客户" : "新建下游租户";
+  createButton.classList.toggle("hidden", activeTenantKind === "platform");
+}
+
 function rebateTierText(period) {
   if (period.rebateTier === 2) return period.paymentStatus === "paid" ? "全额返还" : "第二档已达标";
   if (period.rebateTier === 1) return period.paymentStatus === "paid" ? "返还 50%" : "第一档已达标";
@@ -93,13 +123,14 @@ function filteredTenants() {
   const payment = document.getElementById("tenantPaymentFilter").value;
   return tenants.filter((tenant) => {
     const matchesSearch = !search || [tenant.name, tenant.slug, tenant.tenantId].some((value) => String(value || "").toLowerCase().includes(search));
-    return matchesSearch && (!status || tenant.status === status) && (!license || licenseStatus(tenant) === license) && (!payment || tenant.paymentStatus === payment);
+    return tenantKind(tenant) === activeTenantKind && matchesSearch && (!status || tenant.status === status) && (!license || licenseStatus(tenant) === license) && (!payment || tenant.paymentStatus === payment);
   });
 }
 
 function renderTenants() {
   const rows = document.getElementById("tenantRows");
   rows.replaceChildren();
+  renderTenantKindTabs();
   const visibleTenants = filteredTenants();
   for (const tenant of visibleTenants) {
     const row = document.createElement("tr");
@@ -121,7 +152,17 @@ function renderTenants() {
     row.append(actionCell);
     rows.append(row);
   }
-  document.getElementById("tenantCount").textContent = `显示 ${visibleTenants.length} / ${tenants.length} 家租户`;
+  if (!visibleTenants.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 7;
+    cell.className = "empty";
+    cell.textContent = `当前${tenantKindName(activeTenantKind)}分类下没有匹配的租户`;
+    row.append(cell);
+    rows.append(row);
+  }
+  const categoryTotal = tenants.filter((tenant) => tenantKind(tenant) === activeTenantKind).length;
+  document.getElementById("tenantCount").textContent = `${tenantKindName(activeTenantKind)}：显示 ${visibleTenants.length} / ${categoryTotal} 家`;
 }
 
 function moduleCheckboxes(container, selected = [], name = "modules") {
@@ -360,8 +401,39 @@ document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click",
   document.querySelectorAll(".admin-panel").forEach((panel) => panel.classList.toggle("hidden", panel.id !== `${tab.dataset.panel}Panel`));
 }));
 
+function setCreateError(text = "") {
+  document.getElementById("createError").textContent = text;
+}
+
+async function loadUpstreamCustomers() {
+  const requestId = ++upstreamCustomerLoad;
+  const select = document.getElementById("sourceCustomerSelect");
+  select.disabled = true;
+  select.replaceChildren(new Option("正在加载客户档案…", ""));
+  setCreateError("");
+  try {
+    const { customers } = await api("/api/platform/upstream-customers");
+    if (requestId !== upstreamCustomerLoad || createForm.elements.tenantType.value !== "upstream_customer") return;
+    select.replaceChildren(new Option("请选择客户档案", ""), ...(customers || []).map((customer) => new Option(customer.name, customer.customerId)));
+    if (!customers?.length) setCreateError("未来机械暂无可绑定客户档案，请先在主租户维护客户资料。");
+  } catch (error) {
+    if (requestId === upstreamCustomerLoad) {
+      select.replaceChildren(new Option("客户档案加载失败", ""));
+      setCreateError(`无法加载客户档案：${error.message}。请检查 SaaS 服务版本和登录状态后重试。`);
+    }
+  } finally {
+    if (requestId === upstreamCustomerLoad) select.disabled = false;
+  }
+}
+
 document.getElementById("createTenantButton").addEventListener("click", () => {
   createForm.reset();
+  createForm.elements.tenantType.value = activeTenantKind === "upstream" ? "upstream_customer" : "company";
+  document.getElementById("sourceCustomerField").classList.add("hidden");
+  document.getElementById("sourceCustomerSelect").required = false;
+  document.getElementById("sourceCustomerSelect").replaceChildren(new Option("请选择客户档案", ""));
+  document.getElementById("createTenantType").dispatchEvent(new Event("change"));
+  setCreateError("");
   const today = new Date();
   const dateValue = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
   createForm.elements.startsAt.value = dateValue(today);
@@ -371,14 +443,29 @@ document.getElementById("createTenantButton").addEventListener("click", () => {
   setCreateStep(1);
   createDialog.showModal();
 });
+document.getElementById("createTenantType").addEventListener("change", (event) => {
+  document.getElementById("sourceCustomerField").classList.toggle("hidden", event.target.value !== "upstream_customer");
+  document.getElementById("sourceCustomerSelect").required = event.target.value === "upstream_customer";
+  upstreamCustomerLoad += 1;
+  if (event.target.value === "upstream_customer") void loadUpstreamCustomers();
+  else setCreateError("");
+});
 document.getElementById("createNext").addEventListener("click", () => {
-  const stepFields = [...document.querySelectorAll('[data-create-step="1"] input')];
+  const stepFields = [...document.querySelectorAll('[data-create-step="1"] input, [data-create-step="1"] select')]
+    .filter((field) => !field.closest(".hidden"));
   if (stepFields.some((field) => !field.reportValidity())) return;
   setCreateStep(2);
 });
 document.getElementById("createBack").addEventListener("click", () => setCreateStep(1));
 createForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (createStep === 1) {
+    const stepFields = [...document.querySelectorAll('[data-create-step="1"] input, [data-create-step="1"] select')]
+      .filter((field) => !field.closest(".hidden"));
+    if (stepFields.some((field) => !field.reportValidity())) return;
+    setCreateStep(2);
+    return;
+  }
   if (!createForm.reportValidity()) return;
   const values = formObject(createForm);
   values.slug = String(values.slug || "").trim().toLowerCase();
@@ -389,7 +476,7 @@ createForm.addEventListener("submit", async (event) => {
     createDialog.close();
     await loadTenants();
     showMessage(`已创建 ${data.tenant.name}，管理员账号 ${data.adminUser.phone}`);
-  } catch (error) { showMessage(error.message); }
+  } catch (error) { setCreateError(error.message); }
 });
 
 document.getElementById("planForm").addEventListener("submit", async (event) => {
@@ -484,6 +571,10 @@ resetPasswordForm.addEventListener("submit", async (event) => {
 });
 
 document.getElementById("refresh").addEventListener("click", () => loadAll().catch((error) => showMessage(error.message)));
+[...document.querySelectorAll("[data-tenant-kind]")].forEach((button) => button.addEventListener("click", () => {
+  activeTenantKind = button.dataset.tenantKind;
+  renderTenants();
+}));
 ["tenantSearch", "tenantStatusFilter", "tenantLicenseFilter", "tenantPaymentFilter"].forEach((id) => document.getElementById(id).addEventListener("input", renderTenants));
 document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
 document.getElementById("tenantDetailsDialog").addEventListener("click", (event) => {
