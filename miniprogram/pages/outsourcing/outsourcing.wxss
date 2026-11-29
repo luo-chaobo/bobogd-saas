@@ -38,3 +38,9 @@
 .photo-preview-panel { width: 100%; max-width: 680rpx; padding: 18rpx; border-radius: 18rpx; background: #fff; }
 .photo-preview-image { width: 100%; height: 68vh; }
 .photo-preview-close { margin: 12rpx auto 0; }
+
+.history-toggle { margin: 0 0 18rpx; color: #087d6d; background: #fff; font-size: 25rpx; }
+
+.history-toggle { text-align: center; line-height: 1.5; padding: 12rpx; }
+.history-note { font-size: 22rpx; }
+.company-row { display: flex; justify-content: space-between; align-items: center; gap: 16rpx; color: #087d6d; margin-bottom: 12rpx; }

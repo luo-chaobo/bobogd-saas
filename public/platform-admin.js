@@ -21,6 +21,8 @@ let resetPasswordTenant = null;
 let currentTenantDetails = null;
 let createStep = 1;
 let upstreamCustomerLoad = 0;
+let pendingDatabaseTenantId = "";
+let deleteTenantTarget = null;
 
 function showMessage(text) {
   message.textContent = text;
@@ -137,8 +139,8 @@ function renderTenants() {
     const cells = [
       `${tenant.name}\n${tenant.slug}`,
       `${tenant.tenantId}`,
-      `${{ active: "正常", suspended: "已暂停", closed: "已关闭" }[tenant.status] || tenant.status}\n${licenseStatus(tenant) === "active" ? "授权有效" : licenseStatus(tenant) === "upcoming" ? "授权未开始" : "授权已到期"}`,
-      tenant.databaseConfigured ? "已配置" : "未配置",
+      `${tenant.databaseProvisionStatus === "pending_grant" ? "数据库待配置" : ({ active: "正常", suspended: "已暂停", closed: "已关闭" }[tenant.status] || tenant.status)}\n${licenseStatus(tenant) === "active" ? "授权有效" : licenseStatus(tenant) === "upcoming" ? "授权未开始" : "授权已到期"}`,
+      tenant.databaseProvisionStatus === "pending_grant" ? "待自动重试" : tenant.databaseConfigured ? "已配置" : "未配置",
       tenant.planName || "兼容全功能",
       `${money(tenant.annualAmountFen)} · ${paymentText(tenant.paymentStatus)}\n${tenant.startsAt || "—"} 至 ${tenant.endsAt || "—"}`,
     ];
@@ -148,7 +150,13 @@ function renderTenants() {
       row.append(cell);
     }
     const actionCell = document.createElement("td");
-    actionCell.innerHTML = `<div class="row-actions"><button class="row-button" data-action="details" data-tenant-id="${escapeHtml(tenant.tenantId)}">详情</button><button class="row-button" data-action="password" data-tenant-id="${escapeHtml(tenant.tenantId)}">重置密码</button><button class="row-button" data-action="status" data-tenant-id="${escapeHtml(tenant.tenantId)}" data-status="${tenant.status === "active" ? "suspended" : "active"}">${tenant.status === "active" ? "暂停" : "恢复"}</button></div>`;
+    const provisioningAction = tenant.databaseProvisionStatus === "pending_grant"
+      ? `<button class="row-button" data-action="database-grant" data-tenant-id="${escapeHtml(tenant.tenantId)}">重试数据库配置</button>`
+      : `<button class="row-button" data-action="status" data-tenant-id="${escapeHtml(tenant.tenantId)}" data-status="${tenant.status === "active" ? "suspended" : "active"}">${tenant.status === "active" ? "暂停" : "恢复"}</button>`;
+    const databaseIdentityVersion = Number(tenant.databaseIdentityVersion || 1);
+    const canDelete = tenantKind(tenant) !== "platform" && tenant.databaseConfigured && [1, 2].includes(databaseIdentityVersion);
+    const deleteAction = canDelete ? `<button class="row-button danger" data-action="delete" data-tenant-id="${escapeHtml(tenant.tenantId)}">删除</button>` : "";
+    actionCell.innerHTML = `<div class="row-actions"><button class="row-button" data-action="details" data-tenant-id="${escapeHtml(tenant.tenantId)}">详情</button><button class="row-button" data-action="password" data-tenant-id="${escapeHtml(tenant.tenantId)}">重置密码</button>${provisioningAction}${deleteAction}</div>`;
     row.append(actionCell);
     rows.append(row);
   }
@@ -427,6 +435,7 @@ async function loadUpstreamCustomers() {
 }
 
 document.getElementById("createTenantButton").addEventListener("click", () => {
+  resetCreateDialog();
   createForm.reset();
   createForm.elements.tenantType.value = activeTenantKind === "upstream" ? "upstream_customer" : "company";
   document.getElementById("sourceCustomerField").classList.add("hidden");
@@ -449,6 +458,10 @@ document.getElementById("createTenantType").addEventListener("change", (event) =
   upstreamCustomerLoad += 1;
   if (event.target.value === "upstream_customer") void loadUpstreamCustomers();
   else setCreateError("");
+});
+document.getElementById("sourceCustomerSelect").addEventListener("change", (event) => {
+  const selected = event.target.selectedOptions[0];
+  if (selected && selected.value) createForm.elements.name.value = selected.text;
 });
 document.getElementById("createNext").addEventListener("click", () => {
   const stepFields = [...document.querySelectorAll('[data-create-step="1"] input, [data-create-step="1"] select')]
@@ -474,9 +487,44 @@ createForm.addEventListener("submit", async (event) => {
   try {
     const data = await api("/api/platform/tenants", { method: "POST", body: JSON.stringify(values) });
     createDialog.close();
-    await loadTenants();
-    showMessage(`已创建 ${data.tenant.name}，管理员账号 ${data.adminUser.phone}`);
+    resetCreateDialog();
+    try {
+      await loadTenants();
+      showMessage(`租户 ${data.tenant.name} 已创建，数据库已自动授权并启用`);
+    } catch (error) {
+      showMessage(`租户已创建并完成数据库配置，但列表刷新失败：${error.message}`);
+    }
   } catch (error) { setCreateError(error.message); }
+});
+
+function resetCreateDialog() {
+  pendingDatabaseTenantId = "";
+  document.getElementById("databaseGrantPanel").classList.add("hidden");
+  createForm.querySelectorAll("[data-create-step], #createError").forEach((element) => element.classList.remove("hidden"));
+  createForm.querySelector(":scope > .modal-actions").classList.remove("hidden");
+}
+
+function showPendingDatabaseProvision(tenantId) {
+  pendingDatabaseTenantId = tenantId;
+  createForm.querySelectorAll("[data-create-step], #createError").forEach((element) => element.classList.add("hidden"));
+  createForm.querySelector(":scope > .modal-actions").classList.add("hidden");
+  document.getElementById("databaseGrantPanel").classList.remove("hidden");
+  if (!createDialog.open) createDialog.showModal();
+}
+
+document.getElementById("completeDatabaseGrant").addEventListener("click", async () => {
+  if (!pendingDatabaseTenantId) return;
+  const button = document.getElementById("completeDatabaseGrant");
+  button.disabled = true;
+  try {
+    await api(`/api/platform/tenants/${encodeURIComponent(pendingDatabaseTenantId)}/database-provision`, { method: "POST", body: "{}" });
+    const tenant = tenants.find((item) => item.tenantId === pendingDatabaseTenantId);
+    createDialog.close();
+    resetCreateDialog();
+    await loadTenants();
+    showMessage(`租户 ${tenant?.name || ""} 数据库已自动授权并启用`);
+  } catch (error) { showMessage(error.message); }
+  finally { button.disabled = false; }
 });
 
 document.getElementById("planForm").addEventListener("submit", async (event) => {
@@ -527,6 +575,14 @@ document.getElementById("tenantRows").addEventListener("click", async (event) =>
   const tenant = tenants.find((item) => item.tenantId === button.dataset.tenantId);
   if (!tenant) return;
   try {
+    if (button.dataset.action === "database-grant") {
+      resetCreateDialog();
+      showPendingDatabaseProvision(tenant.tenantId);
+    }
+    if (button.dataset.action === "delete") {
+      openTenantDeletionDialog(tenant);
+      return;
+    }
     if (button.dataset.action === "details") await openTenantDetails(tenant.tenantId);
     if (button.dataset.action === "status") {
       await api(`/api/platform/tenants/${encodeURIComponent(tenant.tenantId)}/status`, { method: "POST", body: JSON.stringify({ status: button.dataset.status }) });
@@ -541,6 +597,59 @@ document.getElementById("tenantRows").addEventListener("click", async (event) =>
       resetPasswordForm.elements.password.focus();
     }
   } catch (error) { showMessage(error.message); }
+});
+
+function openTenantDeletionDialog(tenant) {
+  const dialog = document.getElementById("deleteTenantDialog");
+  deleteTenantTarget = tenant;
+  document.getElementById("deleteTenantDescription").textContent = `确定永久删除“${tenant.name}”吗？`;
+  const error = document.getElementById("deleteTenantError");
+  error.textContent = "";
+  error.classList.add("hidden");
+  dialog.showModal();
+  document.getElementById("cancelDeleteTenant").focus();
+}
+
+document.getElementById("cancelDeleteTenant").addEventListener("click", () => {
+  document.getElementById("deleteTenantDialog").close();
+  deleteTenantTarget = null;
+});
+
+document.getElementById("confirmDeleteTenant").addEventListener("click", async (event) => {
+  if (!deleteTenantTarget) return;
+  const tenant = deleteTenantTarget;
+  const button = event.currentTarget;
+  const error = document.getElementById("deleteTenantError");
+  button.disabled = true;
+  button.textContent = "正在删除…";
+  document.getElementById("cancelDeleteTenant").disabled = true;
+  error.textContent = "";
+  error.classList.add("hidden");
+  try {
+    await api(`/api/platform/tenants/${encodeURIComponent(tenant.tenantId)}`, { method: "DELETE" });
+    document.getElementById("deleteTenantDialog").close();
+    deleteTenantTarget = null;
+    try {
+      await loadTenants();
+      showMessage(`租户 ${tenant.name} 及其独立业务数据库已删除。若该数据库曾登记在宝塔，请管理员检查并清理宝塔中的对应登记。`);
+    } catch (refreshError) {
+      showMessage(`租户 ${tenant.name} 已删除，但列表刷新失败：${refreshError.message}`);
+    }
+  } catch (requestError) {
+    error.textContent = `删除失败：${requestError.message}`;
+    error.classList.remove("hidden");
+  } finally {
+    button.disabled = false;
+    button.textContent = "永久删除";
+    document.getElementById("cancelDeleteTenant").disabled = false;
+  }
+});
+
+document.getElementById("deleteTenantDialog").addEventListener("cancel", (event) => {
+  if (document.getElementById("confirmDeleteTenant").disabled) event.preventDefault();
+});
+document.getElementById("deleteTenantDialog").addEventListener("close", () => {
+  deleteTenantTarget = null;
 });
 
 document.getElementById("releaseList").addEventListener("click", async (event) => {

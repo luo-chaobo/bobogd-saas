@@ -28,7 +28,7 @@ function loadOutsourcing(fetchImpl = () => Promise.reject(new Error("not used in
   const source = fs.readFileSync(path.join(__dirname, "..", "public", "outsourcing.js"), "utf8");
   const instrumented = source.replace(
     "window.boboOutsourcing = { focusAttention, mount };",
-    "window.boboOutsourcing = { focusAttention, mount, test: { state, stats, isCurrentDelegation, taskMatchesFilter, focusStatistic, taskStatusClass, openDialog } };",
+    "window.boboOutsourcing = { focusAttention, mount, test: { state, stats, isCurrentDelegation, taskMatchesFilter, focusStatistic, taskStatusClass, openDialog, unitList } };",
   );
   const context = { window: {}, document: { createElement() { return { value: "", textContent: "", disabled: false }; } }, fetch: fetchImpl, sessionStorage: { getItem() { return "test-session"; } }, setTimeout() {}, clearTimeout() {} };
   vm.createContext(context);
@@ -212,15 +212,26 @@ test("owner statistics count only current relations and task presets match their
 });
 
 test("statistic navigation opens the matching view and preset filter", () => {
-  const { state, focusStatistic } = loadOutsourcing();
+  const { state, focusStatistic, unitList } = loadOutsourcing();
   state.isOwner = true;
   state.root = { isConnected: false };
+  state.partners = [{ tenantId: "tenant-a", name: "无关系单位" }, { tenantId: "tenant-b", name: "有效单位" }];
+  state.delegations = [
+    { partnerTenantId: "tenant-a", status: "revoked", startsAt: "2026-01-01", endsAt: "2099-12-31" },
+    { partnerTenantId: "tenant-b", status: "active", startsAt: "2020-01-01", endsAt: "2099-12-31" },
+  ];
   focusStatistic("relations");
   assert.equal(state.tab, "units");
-  assert.equal(state.unitView, "relations");
+  assert.equal(state.unitView, "detail");
+  assert.equal(state.relationsOnly, true);
+  assert.equal(state.selectedPartnerId, "tenant-b");
+  assert.match(unitList(), /有效单位/);
+  assert.doesNotMatch(unitList(), /无关系单位/);
   focusStatistic("processing");
   assert.equal(state.tab, "tasks");
   assert.equal(state.taskStatus, "processing");
   focusStatistic("attention");
   assert.equal(state.taskStatus, "attention");
+  focusStatistic("partners");
+  assert.equal(state.relationsOnly, false);
 });

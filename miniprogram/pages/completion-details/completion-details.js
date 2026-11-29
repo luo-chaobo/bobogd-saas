@@ -43,7 +43,8 @@ Page({
     count: 0,
     items: [],
     loading: false,
-    canManageOrderFulfillment: false
+    canManageOrderFulfillment: false,
+    upstreamCustomer: false
   },
   onLoad(options) {
     const period = PERIODS.some((item) => item.value === options.period) ? options.period : "today";
@@ -55,21 +56,24 @@ Page({
       wx.redirectTo({ url: "/pages/login/login" });
       return;
     }
-    if (!user.viewBoardCustomer) {
+    const upstreamCustomer = user.tenantType === "upstream_customer";
+    if (!upstreamCustomer && !user.viewBoardCustomer) {
       wx.switchTab({ url: "/pages/board/board" });
       return;
     }
+    this.setData({ upstreamCustomer });
     this.load();
   },
   async load() {
     this.setData({ loading: true });
     try {
-      const data = await api.request(`/api/mobile/completions?period=${this.data.period}&includeItems=1`);
+      const endpoint = this.data.upstreamCustomer ? "/api/customer-portal/completions" : "/api/mobile/completions";
+      const data = await api.request(`${endpoint}?period=${this.data.period}&includeItems=1`);
       this.setData({
         from: data.from,
         to: data.to,
         count: data.count,
-        canManageOrderFulfillment: Boolean(data.canManageOrderFulfillment),
+        canManageOrderFulfillment: !this.data.upstreamCustomer && Boolean(data.canManageOrderFulfillment),
         items: data.items.map((item) => ({
           ...item,
           statusClass: STATUS_CLASS[item.status] || "tag-ok",

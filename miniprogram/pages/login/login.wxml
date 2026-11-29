@@ -11,6 +11,7 @@
         class="text-input"
         value="{{companySlug}}"
         bindinput="onCompanySlug"
+        bindblur="onCompanyBlur"
         placeholder="请输入公司代码"
         placeholder-class="input-placeholder"
       />

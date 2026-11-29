@@ -26,7 +26,8 @@ function seedDatabase() {
   fs.mkdirSync(path.join(tempRoot, "public"), { recursive: true });
   fs.mkdirSync(path.join(tempRoot, "lib"), { recursive: true });
   fs.copyFileSync(path.join(root, "server.js"), path.join(tempRoot, "server.js"));
-  fs.copyFileSync(path.join(root, "lib", "weapp-image.js"), path.join(tempRoot, "lib", "weapp-image.js"));
+  fs.cpSync(path.join(root, "lib"), path.join(tempRoot, "lib"), { recursive: true });
+  fs.cpSync(path.join(root, "db"), path.join(tempRoot, "db"), { recursive: true });
   fs.writeFileSync(path.join(tempRoot, "public", "index.html"), "test", "utf8");
 
   const today = dayOffset(0);
@@ -82,7 +83,7 @@ async function waitForServer() {
 
 async function run() {
   seedDatabase();
-  child = spawn(process.execPath, ["server.js"], { cwd: tempRoot, env: { ...process.env, PORT: String(port) }, stdio: "ignore" });
+  child = spawn(process.execPath, ["server.js"], { cwd: tempRoot, env: { ...process.env, NODE_PATH: path.join(root, "node_modules"), PORT: String(port) }, stdio: "inherit" });
   await waitForServer();
 
   const tv = await (await fetch(`http://127.0.0.1:${port}/api/tv-dashboard`)).json();

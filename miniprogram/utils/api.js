@@ -50,6 +50,7 @@ function assertFeatureEnabled(path) {
 }
 
 function logout() {
+  wx.removeStorageSync("tvViewerToken");
   request("/api/logout", { method: "POST" }).catch(() => {});
   wx.removeStorageSync("work_user");
   wx.removeStorageSync("work_session");
@@ -87,7 +88,11 @@ function request(path, options = {}) {
       },
       success(res) {
         if (res.statusCode >= 200 && res.statusCode < 300) resolve(res.data);
-        else reject(new Error((res.data && res.data.error) || "请求失败"));
+        else {
+          const error = new Error((res.data && res.data.error) || "请求失败");
+          error.statusCode = res.statusCode;
+          reject(error);
+        }
       },
       fail(err) {
         reject(new Error(err.errMsg || "网络异常"));

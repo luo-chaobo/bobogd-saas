@@ -2,6 +2,24 @@
 
 ## 未发布
 
+### 2026-11-22 所有经营租户开放派工看板
+
+- 派工看板接口归入生产总览基础模块，不再依赖单独的派工路线套餐；所有经营租户的负责人、管理员和经理可打开并操作看板，普通员工仍无权操作。
+- 上游客户租户继续保持只读隔离；客户敏感信息仍按原手机号白名单脱敏。入口使用独立的 `viewDispatchBoard` 权限，不再混用客户信息查看权限。
+- `dispatch-board.test.js`、SaaS 功能模块及上游客户门户测试通过；服务端和网页 JS 语法检查通过。线上四个文件已备份并更新至 `/data/bobo-saas/app`，SHA-256 与本地一致；`bobo-saas.service` 重启后为 active。瑞信租户刷新后可见“派工看板”，打开后正常显示瑞信数据。`pnpm quality:check` 因 Windows 沙箱访问 `C:\Users\luoch\AppData` 返回 EPERM；直接质量脚本报告 ESLint 610 条 warning、0 error，Semgrep 未安装，因此完整质量扫描未通过。
+
+### 2026-11-22 外协监管排除上游客户
+
+- 外协单位列表只展示启用的普通租户；`upstream_customer` 上游客户不会出现在外协监管中，委派接口也拒绝将其设为外协伙伴。
+- 已增加回归断言。`node --test tests/saas-platform-modules.test.js` 通过（7 项）；`pnpm quality:check` 因 Windows 沙箱访问 `C:\Users\luoch\AppData` 返回 EPERM 未能运行。
+- 已备份线上 `server.js` 至 `/data/bobo-saas/backups/upstream-outsourcing-20261122/`，语法检查通过并重启 `bobo-saas.service`；线上外协监管刷新后仅显示瑞信，HT 不再显示，原有瑞信委派关系和任务仍可见。
+
+### 2026-11-22 派工路线排期操作区对齐旧版
+
+- 派工路线展开的工单卡片底部改为左右布局：左侧新增工序，右侧显示排期状态、发布排期和放弃修改；窄屏时排期操作另起一行并靠右。
+- 收起工单时仍不渲染底部操作。仅调整结构和样式，不改排期保存逻辑。
+- 资源缓存标识更新为 `20261122-dispatch-footer-layout`。本地 `node --check public/app.js` 和 `git diff --check` 通过；`pnpm quality:check` 因 Windows 沙箱访问 `C:\Users\luoch\AppData` 返回 EPERM 未能运行。2026-11-22 已同步至 SaaS 线上 `/data/bobo-saas/app/public`，宝塔回报 3 个文件上传成功，强制刷新后页面布局已确认。
+
 ### 2026-11-13 上游客户首页精简
 
 - 上游客户首页进度卡片按租户公司名称显示标题，例如“明州公司订单进度”；保留小号退出登录按钮。

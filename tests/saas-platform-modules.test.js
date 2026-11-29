@@ -9,6 +9,12 @@ const { FEATURE_MODULES } = require("../lib/saas-features");
 const root = path.join(__dirname, "..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
+test("upstream customer tenants are excluded from outsourcing partners", () => {
+  const server = read("server.js");
+  assert.match(server, /tenant\.tenantType !== "upstream_customer"/);
+  assert.match(server, /partner\.tenantType === "upstream_customer"/);
+});
+
 test("platform plans and tenant navigation use the shared feature catalog", () => {
   const server = read("server.js");
   const app = read("public/app.js");
@@ -23,8 +29,9 @@ test("platform plans and tenant navigation use the shared feature catalog", () =
   assert.match(platform, /HTTP \$\{response\.status\}/);
   assert.match(app, /data\.featureCatalog \|\| \[\]/);
   assert.doesNotMatch(app, /const viewModules =/);
-  assert.match(html, /platform-admin\.js\?v=20261113-upstream-customer-portal/);
-  assert.equal(FEATURE_MODULES.length, 11);
+  assert.match(html, /platform-admin\.js\?v=[^"']+/);
+  assert.equal(FEATURE_MODULES.length, 12);
+  assert.match(app, /deliveries: "delivery"/);
 });
 
 test("tenant creation opens for downstream accounts and loads upstream customers on demand", () => {
@@ -76,8 +83,9 @@ test("every registered API route group is assigned to a feature or explicit unga
     ["/api/tv-orders/work-1/drawings", "dashboard"],
     ["/api/customers", "customers"], ["/api/orders", "orders"],
     ["/api/work-orders/delete", "orders"], ["/api/drawings/preview", "orders"],
-    ["/api/attachments", "orders"], ["/api/deliveries/complete", "orders"],
-    ["/api/dispatch-board/route-toggle", "dispatch"], ["/api/report", "dispatch"],
+    ["/api/attachments", "orders"], ["/api/deliveries/complete", "delivery"],
+    ["/api/delivery-trips/start", "delivery"],
+    ["/api/dispatch-board/route-toggle", "dashboard"], ["/api/report", "dispatch"],
     ["/api/qr/resolve", "dispatch"], ["/api/exceptions/resolve", "quality"],
     ["/api/customer-feedbacks/resolve", "customerFeedback"], ["/api/history/work-orders", "history"],
     ["/api/reports/management-export", "reports"], ["/api/settings/tv", "settings"],

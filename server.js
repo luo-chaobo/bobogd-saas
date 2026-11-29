@@ -2,6 +2,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const QRCode = require("qrcode");
 const { AsyncLocalStorage } = require("async_hooks");
 const { spawn } = require("child_process");
 const { weappImageType } = require("./lib/weapp-image");
@@ -16,6 +17,7 @@ const { processOneOutbox } = require("./lib/outbox-worker");
 const { createPlatformWebhookSender } = require("./lib/platform-webhook-sender");
 const { ROW_METADATA } = require("./lib/row-state-reader");
 const tenantScheduleEvents = createTenantScheduleEvents();
+const tvCacheByPool = new WeakMap();
 const normalizedRowPools = new WeakSet();
 
 const RELEASE_MANIFEST_FILE = path.join(__dirname, "release-manifest.json");
@@ -677,6 +679,8 @@ async function loadProvisionedTenantDatabaseConfigs(store) {
       port,
       accountHost: provision.accountHost,
       secret,
+      identityVersion: provision.identityVersion,
+      credentialVersion: provision.credentialVersion,
     });
     if (config.database !== provision.database || config.user !== provision.user) {
       throw new Error(`租户 ${provision.slug} 的数据库登记与租户编号不匹配，已拒绝启动`);
@@ -814,7 +818,7 @@ async function resolveRequestTenant(req, res, url) {
       if (tenant && tenant.status === "active") {
         const entitlement = await store.findActiveEntitlement(tenant.tenantId);
         const featureModules = await store.getTenantFeatureModules(tenant);
-        return { ...tenant, featureModules, licenseActive: Boolean(entitlement) };
+        return { ...tenant, tvViewerId: tvPayload.userId, featureModules, licenseActive: Boolean(entitlement) };
       }
     }
   }
@@ -932,6 +936,46 @@ async function handlePlatformApi(req, res, url) {
   }
   if (req.method === "GET" && url.pathname === "/api/platform/tenants") {
     return send(res, 200, { tenants: await getSaasStore().listTenants() });
+  }
+  const tenantDeleteMatch = url.pathname.match(/^\/api\/platform\/tenants\/([^/]+)$/);
+  if (req.method === "DELETE" && tenantDeleteMatch) {
+    const tenantId = decodeURIComponent(tenantDeleteMatch[1]);
+    const store = getSaasStore();
+    const { tenant, blocked, reason } = await store.getTenantDeletionBlockers(tenantId);
+    if (!tenant) return send(res, 404, { error: "租户不存在" });
+    if (blocked) return send(res, 409, { error: reason });
+    const provision = await store.getTenantDatabaseProvision(tenantId);
+    if (!provision) return send(res, 409, { error: "租户没有独立数据库登记，无法安全删除" });
+    const config = createTenantDatabaseConfig({
+      tenant: { tenantId: tenant.tenant_id, slug: tenant.slug },
+      host: process.env.SAAS_TENANT_DATABASE_HOST || process.env.SAAS_CATALOG_MYSQL_HOST || "127.0.0.1",
+      port: process.env.SAAS_TENANT_DATABASE_PORT || process.env.SAAS_CATALOG_MYSQL_PORT || 3306,
+      accountHost: provision.accountHost,
+      secret: getTenantDatabaseCredentialSecret(),
+      identityVersion: provision.identityVersion,
+      credentialVersion: provision.credentialVersion,
+    });
+    if (config.database !== provision.database || config.user !== provision.user) {
+      return send(res, 409, { error: "租户数据库登记与租户标识不匹配，拒绝删除" });
+    }
+    const provisioner = getTenantDatabaseProvisioner();
+    try {
+      await provisioner.assertCanRemove(config);
+    } catch (error) {
+      if (error.statusCode === 409) return send(res, 409, { error: error.message });
+      throw error;
+    }
+    await store.setTenantStatus(tenantId, "suspended", req.saasPlatformAdminId);
+    const rechecked = await store.getTenantDeletionBlockers(tenantId);
+    if (rechecked.blocked) {
+      await store.setTenantStatus(tenantId, tenant.status, req.saasPlatformAdminId);
+      return send(res, 409, { error: rechecked.reason });
+    }
+    tenantScheduleEvents.closeTenant(tenantId);
+    await unregisterTenantDatabaseConfig(tenant.slug);
+    await provisioner.remove(config);
+    const deleted = await store.deleteTenant(tenantId, req.saasPlatformAdminId);
+    return send(res, deleted ? 200 : 404, deleted ? { ok: true, tenant: deleted } : { error: "租户不存在" });
   }
   if (req.method === "GET" && url.pathname === "/api/platform/upstream-customers") {
     const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
@@ -1064,6 +1108,38 @@ async function handlePlatformApi(req, res, url) {
     });
     return send(res, ok ? 200 : 404, ok ? { ok: true } : { error: "公司不存在" });
   }
+  const databaseProvisionMatch = url.pathname.match(/^\/api\/platform\/tenants\/([^/]+)\/database-provision$/);
+  if (databaseProvisionMatch) {
+    const tenantId = decodeURIComponent(databaseProvisionMatch[1]);
+    const store = getSaasStore();
+    const provision = await store.getTenantDatabaseProvision(tenantId);
+    if (!provision) return send(res, 404, { error: "租户数据库登记不存在" });
+    if (req.method === "POST") {
+      if (provision.provisionStatus !== "pending_grant") return send(res, 409, { error: "该租户数据库已完成授权" });
+      const tenant = await store.findTenantById(tenantId);
+      if (!tenant) return send(res, 404, { error: "公司不存在" });
+      if (!["suspended", "closed"].includes(tenant.status)) return send(res, 409, { error: "该租户状态已变化，拒绝自动启用" });
+      const config = createTenantDatabaseConfig({
+        tenant,
+        host: process.env.SAAS_TENANT_DATABASE_HOST || process.env.SAAS_CATALOG_MYSQL_HOST || "127.0.0.1",
+        port: process.env.SAAS_TENANT_DATABASE_PORT || process.env.SAAS_CATALOG_MYSQL_PORT || 3306,
+        accountHost: provision.accountHost,
+        secret: getTenantDatabaseCredentialSecret(),
+        identityVersion: provision.identityVersion,
+        credentialVersion: provision.credentialVersion,
+      });
+      if (config.database !== provision.database || config.user !== provision.user) {
+        throw new Error("数据库登记与租户标识不匹配，拒绝启用");
+      }
+      await getTenantDatabaseProvisioner().grant(config);
+      const poolRouter = ensureTenantPoolRouter();
+      if (!poolRouter.hasTenantConfig(tenant.slug)) poolRouter.registerTenantConfig(tenant.slug, config);
+      const [rows] = await getTenantPool(tenant).execute("SELECT id FROM bobo_state_write_lock WHERE id = 1 LIMIT 1");
+      if (rows.length !== 1) throw new Error("租户数据库自动授权未生效或行存储未初始化，请检查预配账号权限和租户数据库");
+      const completed = await store.completeTenantDatabaseProvision(tenantId, req.saasPlatformAdminId);
+      return send(res, completed ? 200 : 404, completed ? { ok: true } : { error: "租户数据库登记不存在" });
+    }
+  }
   if (req.method === "POST" && url.pathname === "/api/platform/tenants") {
     const body = await parseBody(req);
     const slug = String(body.slug || "").trim().toLowerCase();
@@ -1116,15 +1192,13 @@ async function handlePlatformApi(req, res, url) {
         port: process.env.SAAS_TENANT_DATABASE_PORT || process.env.SAAS_CATALOG_MYSQL_PORT || 3306,
         accountHost: databaseProvision.accountHost,
         secret: getTenantDatabaseCredentialSecret(),
+        identityVersion: databaseProvision.identityVersion,
+        credentialVersion: databaseProvision.credentialVersion,
       });
       registerTenantDatabaseConfig(tenant.slug, tenantConfig);
       routeRegistered = true;
-      await assertEmptyTenantDatabase(tenant);
-      await withTenantDatabaseLock(tenant, () => requestContext.run(tenant, async () => {
-        const initialState = createEmptyTenantState(adminUser);
-        await writeDb(initialState);
-        await provisioner.initializeRows(databaseProvision, initialState);
-      }));
+      const initialState = createEmptyTenantState(adminUser);
+      await provisioner.initializeRows(databaseProvision, initialState);
       catalogTransactionStarted = true;
       await store.createTenantWithEntitlement(tenant, adminUserId, entitlement, databaseProvision, planId);
     } catch (error) {
@@ -1135,13 +1209,22 @@ async function handlePlatformApi(req, res, url) {
       }
       if (safeToCleanup) {
         if (routeRegistered) await unregisterTenantDatabaseConfig(tenant.slug).catch(() => {});
-        if (databaseProvision) await provisioner.remove(databaseProvision).catch((cleanupError) => {
-          console.error(`租户 ${tenant.slug} 初始化失败，自动清理数据库资源也失败：${cleanupError.message}`);
-        });
+        if (databaseProvision) {
+          try {
+            await provisioner.remove(databaseProvision);
+          } catch (cleanupError) {
+            console.error(`租户 ${tenant.slug} 初始化失败，自动清理数据库资源也失败，数据库 ${databaseProvision.database} 需管理员核查：${cleanupError.message}`);
+          }
+        }
       }
       throw error;
     }
-    return send(res, 201, { tenant, entitlement: { ...entitlement, createdAt: entitlement.createdAt }, adminUser: { id: adminUserId, name: adminUser.name, phone: adminUser.phone } });
+    return send(res, 201, {
+      tenant,
+      entitlement: { ...entitlement, createdAt: entitlement.createdAt },
+      adminUser: { id: adminUserId, name: adminUser.name, phone: adminUser.phone },
+      database: databaseProvision.database,
+    });
   }
   const statusMatch = url.pathname.match(/^\/api\/platform\/tenants\/([^/]+)\/status$/);
   if (req.method === "POST" && statusMatch) {
@@ -1380,7 +1463,7 @@ async function handleOutsourcingApi(req, res, url, db, user) {
     for (const side of (isOwner ? ["owner", "partner"] : ["partner"])) {
       const tasks = await store.listOutsourceTasks(context.tenantId, side);
       for (const task of tasks) {
-        if (side === "owner" && !isOwnerTaskWithinSupervision({ ...task, side })) continue;
+        if (side === "owner" && url.searchParams.get("includeHistory") !== "1" && !isOwnerTaskWithinSupervision({ ...task, side })) continue;
         const delegation = isOwner
           ? delegations.find((item) => item.delegationId === task.delegationId)
           : await store.findDelegation(task.delegationId);
@@ -1399,7 +1482,7 @@ async function handleOutsourcingApi(req, res, url, db, user) {
           ownerDueDate: ownerOrder?.dueDate || task.snapshot?.ownerDueDate || "", side, permissions, relationActive });
       }
     }
-    const partners = isOwner ? await Promise.all(tenants.filter((tenant) => tenant.tenantId !== context.tenantId && tenant.status === "active")
+    const partners = isOwner ? await Promise.all(tenants.filter((tenant) => tenant.tenantId !== context.tenantId && tenant.status === "active" && tenant.tenantType !== "upstream_customer")
       .map(async (tenant) => ({ ...tenant, eligible: Boolean(await store.findActiveEntitlement(tenant.tenantId)) }))) : [];
     const visibleTenantNames = isOwner ? tenants.map((tenant) => [tenant.tenantId, tenant.name])
       : [...new Set(items.flatMap((task) => [task.ownerTenantId, task.partnerTenantId]))]
@@ -1409,7 +1492,7 @@ async function handleOutsourcingApi(req, res, url, db, user) {
   if (req.method === "POST" && url.pathname === "/api/outsourcing/delegations") {
     const body = await parseBody(req);
     const partner = await store.findTenantById(String(body.partnerTenantId || ""));
-    if (!partner || partner.status !== "active" || !await store.findActiveEntitlement(partner.tenantId)) return send(res, 400, { error: "外协公司不存在、已停用或授权未生效" });
+    if (!partner || partner.tenantType === "upstream_customer" || partner.status !== "active" || !await store.findActiveEntitlement(partner.tenantId)) return send(res, 400, { error: "外协公司不存在、已停用或授权未生效" });
     const delegation = createDelegation({
       delegationId: `del_${crypto.randomBytes(12).toString("hex")}`,
       ownerTenantId: context.tenantId,
@@ -1948,6 +2031,13 @@ async function readDb() {
   db.processes.sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name, "zh-Hans-CN"));
   if (processOrderBeforeSort !== db.processes.map((process) => process.id).join(",")) changed = true;
   if (changed) await writeDb(db);
+  reopenInFlightRoutes(db);
+  if (SAAS_ENABLED && db[ROW_METADATA]) normalizedRowPools.add(getTenantPool(requestContext.getStore()));
+  if (SAAS_ENABLED && requestContext.getStore()?.trackSourceChanges !== false) tenantScheduleEvents.trackSource(requestContext.getStore()?.tenantId, db);
+  return db;
+}
+
+function reopenInFlightRoutes(db) {
   const reopenableOrderIds = new Set(db.orders.filter(canReopenOrder).map((order) => order.id));
   const activeWorkOrderIds = new Set(db.workOrders
     .filter((workOrder) => ["生产中", "异常"].includes(workOrder.status) && workOrder.creationStatus !== "pending")
@@ -1958,9 +2048,6 @@ async function readDb() {
     if (activeWorkOrderIds.has(route.workOrderId) && reopenIncompleteRoute(db, route)) reopenedWorkOrders.add(route.workOrderId);
   }
   for (const workOrderId of reopenedWorkOrders) syncWorkOrder(db, workOrderId);
-  if (SAAS_ENABLED && db[ROW_METADATA]) normalizedRowPools.add(getTenantPool(requestContext.getStore()));
-  if (SAAS_ENABLED && requestContext.getStore()?.trackSourceChanges !== false) tenantScheduleEvents.trackSource(requestContext.getStore()?.tenantId, db);
-  return db;
 }
 
 function gfMultiply(x, y) {
@@ -2122,6 +2209,7 @@ async function writeDb(db) {
       const context = requestContext.getStore();
       if (!context || context.platform) throw new Error("请求缺少有效租户上下文，已拒绝业务数据库写入");
       await getTenantStateStore().write(context, db);
+      tvCacheByPool.delete(getTenantPool(context));
       tenantScheduleEvents.publish(context.tenantId);
       tenantScheduleEvents.publishSourceChanges(context.tenantId, db);
     } else {
@@ -2367,6 +2455,7 @@ function completedOrderWorkOrders(db, orderId) {
 
 function deliveryAvailability(db, order) {
   if (!order || normalizedOrderSource(order).orderOrigin !== "platform") return { ok: false, error: "仅平台订单可以配送" };
+  if (order.source === "saas-outsourcing" || db.workOrders.some((item) => item.orderId === order.id && item.source === "saas-outsourcing")) return { ok: false, error: "外协任务须交回委托方，由委托方发货" };
   if (!completedOrderWorkOrders(db, order.id)) return { ok: false, error: "订单尚未完成生产" };
   if (!String(order.region || "").trim() || !String(order.deliveryAddress || "").trim()) return { ok: false, error: "订单缺少完整配送地址" };
   const delivery = db.deliveries.find((item) => item.orderId === order.id);
@@ -3177,17 +3266,21 @@ function completionPeriodRange(period, now = new Date()) {
   return { period, from: shanghaiDateKey(start), to };
 }
 
-function mobileCompletionData(db, period, includeItems) {
+function mobileCompletionData(db, period, includeItems, customerPortal = false, scope = null) {
   const range = completionPeriodRange(period);
   if (!range) return null;
-  const completed = db.workOrders
-    .filter((workOrder) => workOrder.status === "已完成")
-    .map((workOrder) => ({ workOrder, completedAt: workOrderCompletedAt(db, workOrder) }))
+  const completed = scope ? scope.map((entry) => ({ workOrder: db.workOrders.find((item) => item.id === entry.id), completedAt: entry.completedAt })) : db.workOrders
+    .filter((workOrder) => {
+      if (!customerPortal) return workOrder.status === "已完成";
+      const order = db.orders.find((item) => item.id === workOrder.orderId);
+      return ["已完成", "已发货", "已开票"].includes(customerPortalWorkOrderStatus({ ...workOrder, order }));
+    })
+    .map((workOrder) => ({ workOrder, completedAt: workOrderCompletedAt(db, customerPortal ? { ...workOrder, status: "已完成" } : workOrder) }))
     .filter((entry) => {
       const key = shanghaiDateKey(entry.completedAt);
       return key && key >= range.from && key <= range.to;
-    })
-    .sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt)));
+    });
+  completed.sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt)));
   const result = { ...range, count: completed.length };
   if (!includeItems) return result;
   result.items = completed.map(({ workOrder, completedAt }) => {
@@ -3257,6 +3350,10 @@ function canViewRestrictedBoard(user) {
   return Boolean(user && user.active && RESTRICTED_VIEW_PHONES.has(phone));
 }
 
+function canUseDispatchBoard(user, tenantType = "company") {
+  return Boolean(user && user.active && tenantType !== "upstream_customer" && canSupervise(user));
+}
+
 function userPermissions(user) {
   return {
     forceDeleteWorkOrders: canForceDeleteWorkOrders(user),
@@ -3266,6 +3363,7 @@ function userPermissions(user) {
     deleteCustomers: canDeleteCustomers(user),
     viewTv: Boolean(user && user.active),
     viewBoardCustomer: canViewRestrictedBoard(user),
+    viewDispatchBoard: canUseDispatchBoard(user, requestContext.getStore()?.tenantType),
     manageCustomerFeedback: canViewRestrictedBoard(user),
     manageOrderFulfillment: canViewRestrictedBoard(user),
   };
@@ -3445,9 +3543,9 @@ function visibleProductionWorkOrders(workOrders, source = "all") {
   return workOrders.filter((workOrder) => workOrder.creationStatus !== "pending" && workOrderMatchesSource(workOrder, source));
 }
 
-function dashboardProcessNames(db, source = "all") {
+function dashboardProcessNames(db, source = "all", workOrders = enrich(db).workOrders) {
   const activeWorkOrderIds = new Set(
-    visibleProductionWorkOrders(enrich(db).workOrders, source)
+    visibleProductionWorkOrders(workOrders, source)
       .filter((workOrder) => workOrder.status !== "已完成").map((workOrder) => workOrder.id)
   );
   const usedNames = new Set(
@@ -3467,10 +3565,10 @@ function dashboardProcessNames(db, source = "all") {
   });
 }
 
-function buildProcessLoad(db, processNames = dashboardProcessNames(db), source = "all") {
+function buildProcessLoad(db, processNames = dashboardProcessNames(db), source = "all", workOrders = enrich(db).workOrders) {
   const todayKey = shanghaiDateKey(new Date());
   const activeWorkOrderIds = new Set(
-    visibleProductionWorkOrders(enrich(db).workOrders, source)
+    visibleProductionWorkOrders(workOrders, source)
       .filter((workOrder) => workOrder.status !== "已完成").map((workOrder) => workOrder.id)
   );
   return processNames.map((name) => {
@@ -3532,9 +3630,96 @@ function tvDrawingMeta(drawing) {
   };
 }
 
+function pageTvDashboard(snapshot, params) {
+  const requested = Number(params.get("limit"));
+  const activeOrderTotal = snapshot.activeOrders.length;
+  if (!Number.isSafeInteger(requested) || requested < 1) return { ...snapshot, activeOrderTotal };
+  const start = Number(params.get("offset"));
+  const offset = Number.isSafeInteger(start) && start > 0 ? start : 0;
+  return { ...snapshot, activeOrderTotal, activeOrders: snapshot.activeOrders.slice(offset, offset + Math.min(requested, 24)) };
+}
+
+async function syncOutsourcedTvProgress(dashboard, tenant) {
+  if (!SAAS_ENABLED || tenant?.tenantId !== "future-machinery") return;
+  const tasks = (await getSaasStore().listOutsourceTasks(tenant.tenantId, "owner"))
+    .filter((task) => !["cancelled", "accepted_by_owner"].includes(task.status));
+  const activeOrders = new Map(dashboard.activeOrders.map((order) => [order.orderId || order.order?.id, order]));
+  const progressByRoute = new Map();
+
+  const tasksByPartner = new Map();
+  for (const task of tasks) {
+    if (!activeOrders.has(task.ownerOrderId) || !task.partnerWorkOrderId) continue;
+    const group = tasksByPartner.get(task.partnerTenantId) || [];
+    group.push(task);
+    tasksByPartner.set(task.partnerTenantId, group);
+  }
+
+  for (const [partnerTenantId, partnerTasks] of tasksByPartner) {
+    const partner = await getSaasStore().findTenantById(partnerTenantId);
+    if (!partner || partner.status !== "active") continue;
+    const partnerState = await withTenantDatabaseLock(partner, () => requestContext.run(
+      { ...partner, trackSourceChanges: false },
+      async () => normalizedRowPools.has(getTenantPool(partner))
+        ? getTenantStateStore().readWorkOrdersTvState(partner, partnerTasks.map((task) => task.partnerWorkOrderId))
+        : readDb(),
+    ));
+    if (!partnerState) continue;
+    for (const task of partnerTasks) {
+      const order = activeOrders.get(task.ownerOrderId);
+      const partnerRoutes = partnerState.routes
+        .filter((route) => route.workOrderId === task.partnerWorkOrderId)
+        .sort((a, b) => Number(a.sequence) - Number(b.sequence));
+
+      for (const [index, process] of (task.snapshot?.processes || []).entries()) {
+        const sourceRoute = order.routes.find((route) => process.routeId
+          ? route.id === process.routeId
+          : route.processName === process.name && (!process.sourceSequence || Number(route.sequence) === Number(process.sourceSequence)));
+        const partnerRoute = partnerRoutes.find((route) => Number(route.sequence) === index + 1);
+        if (!sourceRoute || !partnerRoute) continue;
+        const latestReport = partnerState.reports
+          .filter((report) => report.routeId === partnerRoute.id)
+          .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+        const previous = progressByRoute.get(sourceRoute.id) || { completedQty: 0, latestAt: "", reporterName: "", scheduleStatus: "" };
+        const latestAt = latestReport?.createdAt || partnerRoute.completedAt || partnerRoute.lastReportedAt || "";
+        const isLatest = latestAt && latestAt >= previous.latestAt;
+        progressByRoute.set(sourceRoute.id, {
+          completedQty: previous.completedQty + Number(partnerRoute.completedQty || 0),
+          latestAt: isLatest ? latestAt : previous.latestAt,
+          reporterName: isLatest ? resolveUser(partnerState, latestReport?.reporterId || partnerRoute.lastReporterId)?.name || "" : previous.reporterName,
+          scheduleStatus: isLatest ? latestReport?.scheduleStatus || "" : previous.scheduleStatus,
+        });
+      }
+    }
+  }
+
+  for (const order of dashboard.activeOrders) {
+    let completed = 0;
+    let planned = 0;
+    for (const route of order.routes) {
+      const external = progressByRoute.get(route.id);
+      if (external) {
+        const oldStatus = route.status;
+        route.completedQty = Math.min(Number(route.planQty || order.planQty || 0), Number(route.completedQty || 0) + external.completedQty);
+        route.progress = Math.min(100, Math.round(route.completedQty / Number(route.planQty || order.planQty || 1) * 100));
+        route.status = route.completedQty >= Number(route.planQty || order.planQty || 0) ? "已完成" : route.completedQty > 0 ? "进行中" : route.status;
+        if (external.latestAt) {
+          route.lastReportTime = external.latestAt;
+          route.reporterName = external.reporterName;
+          route.lastReportScheduleStatus = external.scheduleStatus;
+        }
+        if (route.status === "已完成" && oldStatus !== "已完成") route.completedAt = external.latestAt;
+      }
+      completed += Number(route.completedQty || 0);
+      planned += Number(route.planQty || 0);
+    }
+    if (planned) order.progress = Math.min(100, Math.round(completed / planned * 100));
+  }
+}
+
 function buildTvDashboard(db, showCustomer = false, includeDrawings = false, source = "all") {
   const data = enrich(db);
   const orders = visibleProductionWorkOrders(data.workOrders, source).map((wo) => {
+    if (wo.status === "已完成") return wo;
     const openQualityExceptions = db.exceptions.filter((item) => item.workOrderId === wo.id && item.status !== "已解决" && (item.qualityRouteId || item.source === "quality-inspection"));
     const routes = wo.routes.map((route) => {
       const meta = routeMeta(db, route);
@@ -3577,7 +3762,7 @@ function buildTvDashboard(db, showCustomer = false, includeDrawings = false, sou
   const urgent = active.filter((w) => w.dueLevel === "urgent");
   const rushOrders = active.filter((w) => w.isRush);
   const onTimeRate = active.length ? Math.round(((active.length - delayed.length) / active.length) * 100) : 100;
-  const processLoad = buildProcessLoad(db, dashboardProcessNames(db, source), source);
+  const processLoad = buildProcessLoad(db, dashboardProcessNames(db, source, data.workOrders), source, data.workOrders);
   const waiting = processLoad.reduce((sum, process) => sum + process.remaining, 0);
   const statusDistribution = {
     active: active.length - delayed.length,
@@ -3658,6 +3843,14 @@ async function handleApi(req, res) {
   }
 }
 
+async function readCustomerSourceDb(tenant, customerId) {
+  return withTenantDatabaseLock(tenant, () => requestContext.run({ ...tenant, trackSourceChanges: false }, async () => {
+    const scoped = SAAS_ENABLED && DB_DRIVER === "mysql"
+      ? await getTenantStateStore().readCustomerPortalState(tenant, customerId) : null;
+    return scoped || readDb();
+  }));
+}
+
 async function handleApiWithTenant(req, res, url) {
   try {
     if (await handlePlatformApi(req, res, url)) return;
@@ -3674,9 +3867,32 @@ async function handleApiWithTenant(req, res, url) {
       return send(res, 403, { error: `当前套餐未开放${FEATURE_MODULES.find((item) => item.key === requiredFeature)?.name || "此功能"}` });
     }
     let db;
+    let completionScope = null;
+    const tvPool = SAAS_ENABLED && DB_DRIVER === "mysql" && context?.tvViewerId
+      && context.tenantType !== "upstream_customer" && req.method === "GET" && url.pathname === "/api/tv-dashboard"
+      ? getTenantPool(context) : null;
+    const scopedTv = tvPool && normalizedRowPools.has(tvPool);
+    if (scopedTv) db = await getTenantStateStore().readUserState(context, context.tvViewerId);
     if (SAAS_ENABLED && req.saasUserId && req.method === "GET" && url.pathname === "/api/me"
       && normalizedRowPools.has(getTenantPool(context))) {
       db = await getTenantStateStore().readUserState(context, req.saasUserId);
+    }
+    if (SAAS_ENABLED && DB_DRIVER === "mysql" && context?.tenantType !== "upstream_customer" && req.saasUserId
+      && req.method === "GET" && url.pathname === "/api/dashboard"
+      && normalizedRowPools.has(getTenantPool(context))) {
+      db = await getTenantStateStore().readMobileBoardState(context);
+      db.orders.forEach((order) => {
+        order.quantityUnit = normalizeQuantityUnit(order.quantityUnit);
+        Object.assign(order, normalizedOrderSource(order));
+      });
+      reopenInFlightRoutes(db);
+    }
+    if (SAAS_ENABLED && DB_DRIVER === "mysql" && context?.tenantType !== "upstream_customer" && req.saasUserId
+      && req.method === "GET" && url.pathname === "/api/mobile/completions" && normalizedRowPools.has(getTenantPool(context))) {
+      const range = completionPeriodRange(String(url.searchParams.get("period") || "today"));
+      const result = await getTenantStateStore().readMobileCompletions(context, req.saasUserId, range, url.searchParams.get("includeItems") === "1", shanghaiDateKey);
+      db = result.state;
+      completionScope = result.completed;
     }
     if (SAAS_ENABLED && context?.tenantType !== "upstream_customer" && req.saasUserId && req.method === "GET"
       && url.pathname === "/api/report-context" && normalizedRowPools.has(getTenantPool(context))) {
@@ -3817,6 +4033,7 @@ async function handleApiWithTenant(req, res, url) {
           id: user.id,
           tenantId: requestContext.getStore()?.tenantId || "legacy",
           tenantType: requestContext.getStore()?.tenantType || "company",
+          companyName: requestContext.getStore()?.name || "",
           name: user.name,
           role: getPrimaryRole(user),
           roles: getUserRoles(user),
@@ -3825,7 +4042,7 @@ async function handleApiWithTenant(req, res, url) {
           viewBoardCustomer: canViewRestrictedBoard(user),
         },
         permissions: requestContext.getStore()?.tenantType === "upstream_customer"
-          ? { editOrders: false, viewOrderFinancials: false, viewAuditLogs: false, viewTv: true, viewBoardCustomer: false, manageCustomerFeedback: false, manageOrderFulfillment: false }
+          ? { editOrders: false, viewOrderFinancials: false, viewAuditLogs: false, viewTv: true, viewBoardCustomer: false, viewDispatchBoard: false, manageCustomerFeedback: false, manageOrderFulfillment: false }
           : userPermissions(user),
         featureModules: requestContext.getStore()?.featureModules || FEATURE_MODULES.map((item) => item.key),
         featureCatalog: publicFeatureCatalog(requestContext.getStore()?.slug),
@@ -3843,7 +4060,7 @@ async function handleApiWithTenant(req, res, url) {
     if (req.method === "GET" && url.pathname === "/api/dispatch-board-token") {
       const viewer = currentUser(req, db);
       if (!viewer) return send(res, 401, { error: "请先登录" });
-      if (!canViewRestrictedBoard(viewer)) return send(res, 403, { error: "无权使用派工看板" });
+      if (!canUseDispatchBoard(viewer, context?.tenantType)) return send(res, 403, { error: "无权使用派工看板" });
       const token = signTvViewerToken(viewer, "dispatch-board");
       if (!token) return send(res, 503, { error: "看板身份令牌未配置" });
       return send(res, 200, { token, expiresInSeconds: TV_VIEW_TOKEN_TTL_MS / 1000 });
@@ -3856,16 +4073,34 @@ async function handleApiWithTenant(req, res, url) {
         if (!context.sourceCustomerId) return send(res, 403, { error: "上游客户尚未绑定公司档案" });
         const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
         if (!sourceTenant) return send(res, 503, { error: "未来机械主租户未配置" });
-        const sourceDb = await withTenantDatabaseLock(sourceTenant, () => requestContext.run({ ...sourceTenant, trackSourceChanges: false }, () => readDb()));
+        const sourceDb = await readCustomerSourceDb(sourceTenant, context.sourceCustomerId);
         const customerState = customerPortalSourceState(sourceDb, context.sourceCustomerId);
         if (!customerState) return send(res, 403, { error: "上游客户公司档案已失效" });
         const dashboard = customerPortalTvDashboard(buildTvDashboard(customerState, true, false, "all"));
-        return send(res, 200, { ...dashboard, sourceFiltersEnabled: false, companyName: context.name || "" });
+        return send(res, 200, { ...pageTvDashboard(dashboard, url.searchParams), sourceFiltersEnabled: false, companyName: context.name || "" });
       }
       const sourceFiltersEnabled = context?.tenantId === "future-machinery";
       const requestedSource = ["factory", "platform"].includes(url.searchParams.get("source")) ? url.searchParams.get("source") : "all";
       const source = sourceFiltersEnabled ? requestedSource : "all";
-      const dashboard = buildTvDashboard(db, canViewRestrictedBoard(viewer), Boolean(viewer), source);
+      const restricted = canViewRestrictedBoard(viewer);
+      let snapshot;
+      if (scopedTv) {
+        let cache = tvCacheByPool.get(tvPool);
+        if (!cache) {
+          cache = new Map();
+          tvCacheByPool.set(tvPool, cache);
+        }
+        const key = JSON.stringify([context.tenantId, restricted, source]);
+        const cached = cache.get(key);
+        if (cached && cached.expiresAt > Date.now()) snapshot = cached.dashboard;
+        else {
+          const state = await getTenantStateStore().readTvState(context);
+          reopenInFlightRoutes(state);
+          snapshot = buildTvDashboard(state, restricted, true, source);
+          cache.set(key, { dashboard: snapshot, expiresAt: Date.now() + 10000 });
+        }
+      } else snapshot = buildTvDashboard(db, restricted, Boolean(viewer), source);
+      const dashboard = pageTvDashboard(snapshot, url.searchParams);
       if (SAAS_ENABLED) {
         const tasks = await getSaasStore().listOutsourceTasks(context.tenantId, "owner");
         const outsourcedOrderIds = new Set(tasks.filter((task) => task.status !== "cancelled").map((task) => task.ownerOrderId));
@@ -3874,6 +4109,7 @@ async function handleApiWithTenant(req, res, url) {
           isOutsourced: Boolean(order.isOutsourced || order.source === "saas-outsourcing"
             || (context?.tenantId === "future-machinery" && outsourcedOrderIds.has(order.orderId || order.order?.id))),
         }));
+        await syncOutsourcedTvProgress(dashboard, context);
       }
       return send(res, 200, {
         ...dashboard,
@@ -3886,7 +4122,7 @@ async function handleApiWithTenant(req, res, url) {
       if (context?.tenantType !== "upstream_customer" || !context.sourceCustomerId) return send(res, 403, { error: "仅上游客户租户可查询客户订单" });
       const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
       if (!sourceTenant) return send(res, 503, { error: "未来机械主租户未配置" });
-      const sourceDb = await withTenantDatabaseLock(sourceTenant, () => requestContext.run({ ...sourceTenant, trackSourceChanges: false }, () => readDb()));
+      const sourceDb = await readCustomerSourceDb(sourceTenant, context.sourceCustomerId);
       const period = String(url.searchParams.get("period") || "month");
       return send(res, 200, { period: ["day", "three-days", "week", "month"].includes(period) ? period : "month", orders: customerPortalOrders(sourceDb, context.sourceCustomerId, period) });
     }
@@ -3895,11 +4131,11 @@ async function handleApiWithTenant(req, res, url) {
       if (context?.tenantType !== "upstream_customer" || !context.sourceCustomerId) return send(res, 403, { error: "仅上游客户租户可查看客户看板" });
       const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
       if (!sourceTenant) return send(res, 503, { error: "未来机械主租户未配置" });
-      const sourceDb = await withTenantDatabaseLock(sourceTenant, () => requestContext.run({ ...sourceTenant, trackSourceChanges: false }, () => readDb()));
+      const sourceDb = await readCustomerSourceDb(sourceTenant, context.sourceCustomerId);
       const customerState = customerPortalSourceState(sourceDb, context.sourceCustomerId);
       if (!customerState) return send(res, 403, { error: "上游客户公司档案已失效" });
       const completionPeriod = String(url.searchParams.get("completionPeriod") || "today");
-      const completion = mobileCompletionData(customerState, completionPeriod, false);
+      const completion = mobileCompletionData(customerState, completionPeriod, false, true);
       if (!completion) return send(res, 400, { error: "完工统计时间范围不正确" });
       const data = enrich(customerState);
       const activeWorkOrders = data.workOrders.filter(customerPortalWorkOrderIsActive);
@@ -3910,7 +4146,7 @@ async function handleApiWithTenant(req, res, url) {
       return send(res, 200, {
         active: activeWorkOrders.length,
         finished: completion.count,
-        overdue: data.workOrders.filter((workOrder) => workOrder.overdue).length,
+        overdue: activeWorkOrders.filter((workOrder) => workOrder.overdue).length,
         openExceptions: customerState.exceptions.filter((item) => item.status !== "已解决").length,
         workOrders,
       });
@@ -3920,11 +4156,11 @@ async function handleApiWithTenant(req, res, url) {
       if (context?.tenantType !== "upstream_customer" || !context.sourceCustomerId) return send(res, 403, { error: "仅上游客户可查询已完成订单" });
       const sourceTenant = await getSaasStore().findTenantBySlug("future-machinery");
       if (!sourceTenant) return send(res, 503, { error: "未来机械主租户未配置" });
-      const sourceDb = await withTenantDatabaseLock(sourceTenant, () => requestContext.run({ ...sourceTenant, trackSourceChanges: false }, () => readDb()));
+      const sourceDb = await readCustomerSourceDb(sourceTenant, context.sourceCustomerId);
       const customerState = customerPortalSourceState(sourceDb, context.sourceCustomerId);
       if (!customerState) return send(res, 403, { error: "上游客户公司档案已失效" });
       const period = String(url.searchParams.get("period") || "today");
-      const result = mobileCompletionData(customerState, period, true);
+      const result = mobileCompletionData(customerState, period, true, true);
       if (!result) return send(res, 400, { error: "完工统计时间范围不正确" });
       const items = result.items.map((item) => ({
         id: item.id,
@@ -3998,7 +4234,7 @@ async function handleApiWithTenant(req, res, url) {
       const authorization = String(req.headers.authorization || "");
       const viewer = viewerFromToken(db, authorization.startsWith("Bearer ") ? authorization.slice(7) : "");
       if (!viewer) return send(res, 401, { error: "派工看板身份已失效，请重新打开" });
-      if (viewer.audience !== "dispatch-board" || !canViewRestrictedBoard(viewer.user)) {
+      if (viewer.audience !== "dispatch-board" || !canUseDispatchBoard(viewer.user, context?.tenantType)) {
         return send(res, 403, { error: "无权操作派工看板" });
       }
       const body = await parseBody(req);
@@ -4027,7 +4263,7 @@ async function handleApiWithTenant(req, res, url) {
       const authorization = String(req.headers.authorization || "");
       const viewer = viewerFromToken(db, authorization.startsWith("Bearer ") ? authorization.slice(7) : "");
       if (!viewer) return send(res, 401, { error: "派工看板身份已失效，请重新打开" });
-      if (viewer.audience !== "dispatch-board" || !canViewRestrictedBoard(viewer.user)) {
+      if (viewer.audience !== "dispatch-board" || !canUseDispatchBoard(viewer.user, context?.tenantType)) {
         return send(res, 403, { error: "无权操作派工看板" });
       }
       const body = await parseBody(req);
@@ -4057,7 +4293,7 @@ async function handleApiWithTenant(req, res, url) {
       const authorization = String(req.headers.authorization || "");
       const viewer = viewerFromToken(db, authorization.startsWith("Bearer ") ? authorization.slice(7) : "");
       if (!viewer) return send(res, 401, { error: "派工看板身份已失效，请重新打开" });
-      if (viewer.audience !== "dispatch-board" || !canViewRestrictedBoard(viewer.user)) {
+      if (viewer.audience !== "dispatch-board" || !canUseDispatchBoard(viewer.user, context?.tenantType)) {
         return send(res, 403, { error: "无权操作派工看板" });
       }
       const body = await parseBody(req);
@@ -4090,7 +4326,7 @@ async function handleApiWithTenant(req, res, url) {
       }
       const scanUrl = `${QR_BASE_URL.replace(/\/$/, "")}/scan.html?routeToken=${encodeURIComponent(route.qrToken)}`;
       const tenantScanUrl = SAAS_ENABLED ? `${scanUrl}&company=${encodeURIComponent(context.slug)}` : scanUrl;
-      const svg = makeQrSvg(tenantScanUrl);
+      const svg = await QRCode.toString(tenantScanUrl, { type: "svg", errorCorrectionLevel: "M", margin: 2 });
       res.writeHead(200, {
         "Content-Type": "image/svg+xml; charset=utf-8",
         "Cache-Control": "no-store",
@@ -4223,7 +4459,7 @@ async function handleApiWithTenant(req, res, url) {
       const authorization = String(req.headers.authorization || "");
       const viewer = viewerFromToken(db, authorization.startsWith("Bearer ") ? authorization.slice(7) : "");
       if (!viewer || viewer.audience !== "dispatch-board") return send(res, 401, { error: "派工看板身份已失效，请重新打开" });
-      if (!canManage(viewer.user) || !canViewRestrictedBoard(viewer.user)) return send(res, 403, { error: "无权代报工" });
+      if (!canUseDispatchBoard(viewer.user, context?.tenantType)) return send(res, 403, { error: "无权代报工" });
       user = viewer.user;
     } else user = currentUser(req, db);
     if (!user) return send(res, 401, { error: "请先登录" });
@@ -4408,6 +4644,7 @@ async function handleApiWithTenant(req, res, url) {
           ...user,
           tenantId: requestContext.getStore()?.tenantId || "legacy",
           tenantType: requestContext.getStore()?.tenantType || "company",
+          companyName: requestContext.getStore()?.name || "",
           role: getPrimaryRole(user),
           roles: getUserRoles(user),
           roleName: roles[getPrimaryRole(user)],
@@ -4435,7 +4672,7 @@ async function handleApiWithTenant(req, res, url) {
           companyName: context.name || "",
           featureModules: context.featureModules || [],
           featureCatalog: publicFeatureCatalog(context.slug),
-          permissions: { viewTv: true, editOrders: false, viewOrderFinancials: false },
+          permissions: { viewTv: true, editOrders: false, viewOrderFinancials: false, viewDispatchBoard: false },
           customers: [], orders: [], workOrders: [], routes: [], exceptions: [], users: [],
         });
       }
@@ -4496,7 +4733,7 @@ async function handleApiWithTenant(req, res, url) {
     if (req.method === "GET" && url.pathname === "/api/mobile/completions") {
       const period = String(url.searchParams.get("period") || "today");
       const includeItems = url.searchParams.get("includeItems") === "1";
-      const result = mobileCompletionData(db, period, includeItems);
+      const result = mobileCompletionData(db, period, includeItems, false, completionScope);
       if (!result) return send(res, 400, { error: "完工统计时间范围不正确" });
       if (includeItems && !canViewRestrictedBoard(user)) return send(res, 403, { error: "无权查看完工详情" });
       if (includeItems) result.canManageOrderFulfillment = userPermissions(user).manageOrderFulfillment;
@@ -4652,6 +4889,12 @@ async function handleApiWithTenant(req, res, url) {
       const active = data.workOrders.filter((w) => w.status !== "已完成").length;
       const finished = data.workOrders.filter((w) => w.status === "已完成").length;
       const processLoad = buildProcessLoad(db);
+      if (url.searchParams.get("scope") === "mobile") {
+        const { projectMobileWorkOrder } = require("./lib/mobile-board-projection");
+        const mobileWorkOrders = data.workOrders.filter((item) => item.status !== "已完成"
+          && !(item.creationStatus === "pending" && item.routes.length === 0 && normalizedOrderSource(item.order).orderOrigin === "platform"));
+        return send(res, 200, { active: mobileWorkOrders.length, finished, overdue: mobileWorkOrders.filter((item) => item.overdue).length, openExceptions, workOrders: mobileWorkOrders.map(projectMobileWorkOrder) });
+      }
       return send(res, 200, { active, finished, overdue, openExceptions, processLoad, workOrders: data.workOrders });
     }
 

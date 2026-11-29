@@ -1302,6 +1302,15 @@ th {
   padding-top: 12px;
 }
 
+.dispatch-work-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; padding-top: 12px; }
+.dispatch-work-footer .add-route-row { max-width: 100%; padding-top: 0; }
+.dispatch-work-footer .schedule-toolbar { flex-wrap: wrap; justify-content: flex-end; margin: 0 0 0 auto; }
+
+@media (max-width: 600px) {
+  .dispatch-work-footer .add-route-row { grid-template-columns: minmax(0, 180px) 120px; }
+  .dispatch-work-footer .schedule-toolbar { width: 100%; }
+}
+
 .progress {
   height: 8px;
   border-radius: 999px;

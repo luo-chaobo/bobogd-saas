@@ -72,6 +72,25 @@
   gap: 16rpx;
 }
 
+.order-info {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.order-status {
+  box-sizing: border-box;
+  flex: 0 0 116rpx;
+  width: 116rpx;
+  justify-content: center;
+  align-items: center;
+  padding-left: 0;
+  padding-right: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .name {
   font-size: 32rpx;
   font-weight: 700;

@@ -15,6 +15,7 @@ const { createTenantStateStore } = require("../lib/saas-state-store");
 const { readTenantTaskSnapshot } = require("../lib/saas-task-snapshot");
 const { hashPassword } = require("../lib/passwords");
 const { processOneOutbox } = require("../lib/outbox-worker");
+const { selectCompletions } = require("../lib/mobile-completion-scope");
 
 async function verifyScopedSaasApi(admin, port, source, catalog, upstreamA, upstreamB) {
   const user = `rt_${randomBytes(6).toString("hex")}`;
@@ -79,6 +80,23 @@ async function verifyScopedSaasApi(admin, port, source, catalog, upstreamA, upst
     const bootstrap = await fetch(`${base}/api/bootstrap`, { headers });
     assert.equal(bootstrap.status, 200, await bootstrap.clone().text());
     const bootstrapData = await bootstrap.json();
+    const accountResponse = await fetch(`${base}/api/me`, { headers });
+    assert.equal(accountResponse.status, 200);
+    assert.equal((await accountResponse.json()).user.companyName, "宁波未来机械");
+    const dashboardResponse = await fetch(`${base}/api/dashboard`, { headers });
+    assert.equal(dashboardResponse.status, 200, await dashboardResponse.clone().text());
+    const dashboardData = await dashboardResponse.json();
+    assert.equal(dashboardData.active, 1);
+    assert.deepEqual(dashboardData.workOrders.map((item) => item.id), ["work-0"]);
+    const mobileDashboard = await fetch(`${base}/api/dashboard?scope=mobile`, { headers });
+    assert.equal(mobileDashboard.status, 200);
+    const mobileData = await mobileDashboard.json();
+    assert.equal(mobileData.active, dashboardData.active);
+    assert.deepEqual(mobileData.workOrders.map((item) => item.id), ["work-0"]);
+    assert.equal(mobileData.workOrders[0].drawings, undefined);
+    const completionsResponse = await fetch(`${base}/api/mobile/completions?period=today`, { headers });
+    assert.equal(completionsResponse.status, 200, await completionsResponse.clone().text());
+    assert.equal((await completionsResponse.json()).count, 0);
     for (const [id, slug, customerId] of [["up-a", "up-aa", "customer-0"], ["up-b", "up-bb", "customer-other"]]) {
       await admin.execute(`INSERT INTO \`${catalog}\`.saas_tenants (tenant_id, slug, name, tenant_type, source_customer_id, status, state_key, created_at, updated_at) VALUES (?, ?, ?, 'upstream_customer', ?, 'active', ?, NOW(), NOW())`, [id, slug, slug, customerId, `tenant:${id}`]);
       await admin.execute(`INSERT INTO \`${catalog}\`.saas_entitlements (entitlement_id, tenant_id, annual_amount_fen, currency, starts_at, ends_at, status, payment_status, created_by, created_at) VALUES (?, ?, 0, 'CNY', '2020-01-01', '2099-12-31', 'active', 'waived', 'test', NOW())`, [`ent-${id}`, id]);
@@ -87,10 +105,20 @@ async function verifyScopedSaasApi(admin, port, source, catalog, upstreamA, upst
       const signed = await fetch(`${base}/api/login`, { method: "POST", headers: { "content-type": "application/json", "x-company-slug": slug }, body: JSON.stringify({ phone, password: "local-customer-password" }) });
       assert.equal(signed.status, 200, await signed.clone().text());
       const session = (await signed.json()).sessionToken;
+      for (const portalPath of ["/api/customer-portal/orders", "/api/customer-portal/dashboard", "/api/customer-portal/completions"]) {
+        const portalResponse = await fetch(base + portalPath, { headers: { authorization: `Bearer ${session}` } });
+        assert.equal(portalResponse.status, 200, await portalResponse.clone().text());
+        const portalBody = await portalResponse.json();
+        assert.doesNotMatch(JSON.stringify(portalBody), slug === "up-aa" ? /customer-other/ : /order-0|work-0|route-0/);
+      }
       assert.notEqual((await fetch(fileUrl, { headers: { authorization: `Bearer ${session}` } })).status, 200, "其他租户不能读取附件");
       const tokenResult = await fetch(`${base}/api/tv-viewer-token`, { headers: { authorization: `Bearer ${session}` } });
       assert.equal(tokenResult.status, 200, await tokenResult.clone().text());
       const token = (await tokenResult.json()).token;
+      const customerBoard = await fetch(base + "/api/tv-dashboard?limit=1&viewerToken=" + encodeURIComponent(token));
+      assert.equal(customerBoard.status, 200);
+      const customerPage = await customerBoard.json();
+      assert.equal(customerPage.activeOrderTotal, slug === "up-aa" ? 1 : 0);
       const controller = new AbortController();
       streams.push(controller);
       const response = await fetch(`${base}/api/schedule-events?viewerToken=${encodeURIComponent(token)}`, { signal: controller.signal });
@@ -99,6 +127,37 @@ async function verifyScopedSaasApi(admin, port, source, catalog, upstreamA, upst
       assert.match(new TextDecoder().decode((await reader.read()).value), /event: ready/);
       return reader;
     }
+    const issued = await fetch(base + "/api/tv-viewer-token", { headers });
+    assert.equal(issued.status, 200);
+    const boardToken = (await issued.json()).token;
+    async function board(source, offset = 0) {
+      const query = new URLSearchParams({ viewerToken: boardToken, source, offset, limit: 1 });
+      const response = await fetch(base + "/api/tv-dashboard?" + query);
+      assert.equal(response.status, 200, await response.clone().text());
+      return response.json();
+    }
+    const first = await board("all");
+    assert.equal(first.activeOrders.length, 1);
+    const next = await board("all", first.activeOrderTotal);
+    assert.equal(next.generatedAt, first.generatedAt);
+    assert.deepEqual(next.activeOrders, []);
+    assert.equal((await board("platform")).activeOrderTotal, 0);
+    assert.equal((await board("factory")).activeOrderTotal, first.activeOrderTotal);
+    assert.equal(first.activeOrders[0].customer.name, undefined);
+    const usersTable = "`" + source + "`.raw_users";
+    async function updateViewer(field, value) {
+      await admin.execute("UPDATE " + usersTable + " SET payload = JSON_SET(payload, ?, CAST(? AS JSON)) WHERE record_id = ?",
+        [field, JSON.stringify(value), loggedInUser.id]);
+    }
+    await updateViewer("$.phone", "13456125046");
+    const privileged = await board("all");
+    assert.equal(privileged.activeOrders[0].customer.name, "样例客户");
+    await updateViewer("$.phone", "13800009999");
+    assert.equal((await board("all")).activeOrders[0].customer.name, undefined);
+    await updateViewer("$.active", false);
+    const denied = await fetch(base + "/api/tv-dashboard?viewerToken=" + encodeURIComponent(boardToken));
+    assert.equal(denied.status, 401);
+    await updateViewer("$.active", true);
     const viewerA = await subscribeUpstream("up-aa", "13800009991");
     const viewerB = await subscribeUpstream("up-bb", "13800009992");
     const processId = bootstrapData.processes.find((item) => item.name === "激光").id;
@@ -111,6 +170,7 @@ async function verifyScopedSaasApi(admin, port, source, catalog, upstreamA, upst
     await createOrder("customer-0", "notify-customer-a");
     assert.match(new TextDecoder().decode((await waitForMessage(viewerA)).value), /event: schedule/);
     assert.equal(await Promise.race([pendingB.then(() => "unexpected"), new Promise((resolve) => setTimeout(() => resolve("silent"), 300))]), "silent");
+    assert.notEqual((await board("all")).generatedAt, first.generatedAt);
     const pendingA = viewerA.read();
     await createOrder("customer-other", "notify-customer-b");
     assert.match(new TextDecoder().decode((await pendingB).value), /event: schedule/);
@@ -245,8 +305,37 @@ async function main() {
     assert.equal(await store.isRowStorage(tenants[0]), true);
     const a = await store.read(tenants[0]);
     const b = await store.read(tenants[1]);
+    const scopeConnection = await pools[0].getConnection();
+    try {
+      await scopeConnection.beginTransaction();
+      await scopeConnection.execute("INSERT INTO bobo_work_orders_v2 (id, order_id, source_position, payload) VALUES (?, ?, ?, CAST(? AS JSON))", ["scope-completed", "order-0", 999900, JSON.stringify({ id: "scope-completed", status: "已完成", orderId: "order-0" })]);
+      await scopeConnection.execute("INSERT INTO bobo_routes_v2 (id, work_order_id, source_position, payload) VALUES (?, ?, ?, CAST(? AS JSON))", ["scope-route", "scope-completed", 999900, JSON.stringify({ id: "scope-route", workOrderId: "scope-completed", status: "已完成", completedAt: "2026-11-29T03:00:00Z" })]);
+      const selected = await selectCompletions(scopeConnection, { from: "2026-11-29", to: "2026-11-29" }, (value) => value ? String(value).slice(0, 10) : "");
+      assert.deepEqual(selected.map((item) => item.id), ["scope-completed"]);
+    } finally {
+      await scopeConnection.rollback();
+      scopeConnection.release();
+    }
+    for (const [tenant, full] of [[tenants[0], a], [tenants[1], b]]) {
+      const mobile = await store.readMobileBoardState(tenant);
+      for (const section of ["orders", "workOrders", "routes", "reports", "exceptions", "customers", "drawings", "processes", "users"]) {
+        assert.deepEqual(mobile[section], full[section], `mobile board mismatch: ${section}`);
+      }
+      assert.deepEqual(mobile.auditLogs, []);
+    }
     assert.deepEqual(a.orders.map((item) => item.id), ["order-0"]);
     assert.deepEqual(b.orders.map((item) => item.id), ["order-1"]);
+    const portalA = await store.readCustomerPortalState(tenants[0], "customer-0");
+    const portalB = await store.readCustomerPortalState(tenants[0], "customer-other");
+    assert.deepEqual(portalA.customers.map((item) => item.id), ["customer-0"]);
+    assert.deepEqual(portalA.orders.map((item) => item.id), ["order-0"]);
+    assert.deepEqual(portalA.workOrders.map((item) => item.id), ["work-0"]);
+    assert.deepEqual(portalA.routes.map((item) => item.id), ["route-0", "route-assigned"]);
+    assert.deepEqual(portalA.reports.map((item) => item.id), ["report-0"]);
+    assert.deepEqual(portalA.exceptions.map((item) => item.id), ["exception-0"]);
+    assert.deepEqual(portalA.auditLogs, []);
+    assert.deepEqual(portalB.customers.map((item) => item.id), ["customer-other"]);
+    assert.deepEqual(portalB.orders, []);
     const scoped = await store.readReportContext(tenants[0], "route-0", "user-0");
     assert.deepEqual(scoped.routes.map((item) => item.id), ["route-0", "route-assigned"]);
     assert.deepEqual(scoped.workOrders.map((item) => item.id), ["work-0"]);

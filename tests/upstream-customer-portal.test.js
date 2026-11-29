@@ -21,6 +21,8 @@ test("customer dashboard uses the same effective status as order query", () => {
   assert.equal(customerPortalWorkOrderIsActive({ status: "已完成", order: { status: "生产中" } }), true);
   assert.equal(customerPortalWorkOrderIsActive({ status: "生产中", order: { status: "已完成" } }), false);
   assert.equal(customerPortalWorkOrderIsActive({ status: "已完成" }), false);
+  assert.equal(customerPortalWorkOrderIsActive({ order: { status: "已发货" } }), false);
+  assert.equal(customerPortalWorkOrderIsActive({ order: { status: "已开票" } }), false);
 });
 
 test("customer portal period filters use the requested day window", () => {

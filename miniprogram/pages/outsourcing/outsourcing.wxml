@@ -1,13 +1,37 @@
 <view class="page outsourcing-page">
   <view class="page-heading">
     <view class="title">{{isOwner ? '外协监管' : '委派任务'}}</view>
-    <view class="muted">委派状态与 SaaS 后台实时同步；接收方接受后，在“我的任务”安排生产和报工。</view>
+    <view class="muted">外协完成生产后送回未来机械验收，由未来机械向客户发货。</view>
   </view>
 
+  <button class="history-toggle" bindtap="toggleHistory"><view>{{showHistory ? "只看处理中" : "查看全部"}}</view><view wx:if="{{!showHistory}}" class="history-note">（含已完成、已取消）</view></button>
   <view class="card notice" wx:if="{{!enabled || error}}">{{error}}</view>
   <view class="card empty" wx:elif="{{loading}}">正在同步委派任务…</view>
   <view wx:elif="{{tasks.length}}">
-    <view class="card outsource-card" wx:for="{{tasks}}" wx:key="taskId">
+    <block wx:if="{{isOwner}}">
+      <view wx:for="{{companies}}" wx:for-item="company" wx:key="id">
+        <view class="card company-row" data-id="{{company.id}}" bindtap="toggleCompany">
+          <text>{{company.name}}</text><text>处理中 {{company.active}} {{expandedCompanies[company.id] ? '⌃' : '⌄'}}</text>
+        </view>
+        <block wx:if="{{expandedCompanies[company.id]}}"><block wx:for="{{company.tasks}}" wx:for-item="item" wx:key="taskId">
+          <template is="outsourceTask" data="{{item: item}}" />
+        </block></block>
+      </view>
+      <block wx:for="{{tasks}}" wx:key="taskId" wx:if="{{item.side !== 'owner'}}"><template is="outsourceTask" data="{{item: item}}" /></block>
+    </block>
+    <block wx:else><block wx:for="{{tasks}}" wx:key="taskId"><template is="outsourceTask" data="{{item: item}}" /></block></block>
+  </view>
+  <view class="card empty" wx:else>{{showHistory ? "暂无委派任务" : "暂无处理中任务"}}</view>
+  <view class="photo-preview-mask" wx:if="{{previewImagePath}}" bindtap="closePhotoPreview">
+    <view class="photo-preview-panel" catchtap="keepPhotoPreview">
+      <image class="photo-preview-image" src="{{previewImagePath}}" mode="aspectFit" />
+      <button class="photo-preview-close" bindtap="closePhotoPreview">关闭</button>
+    </view>
+  </view>
+</view>
+
+<template name="outsourceTask">
+    <view class="card outsource-card">
       <view class="card-heading">
         <view>
           <view class="task-side">{{item.sideLabel}}</view>
@@ -60,12 +84,4 @@
         <button wx:for="{{item.actions}}" wx:for-item="action" wx:key="status" class="btn mini {{action.disabled ? 'btn-disabled' : action.danger ? 'btn-secondary' : ''}}" data-id="{{item.taskId}}" data-status="{{action.status}}" disabled="{{action.disabled}}" bindtap="updateStatus">{{action.label}}</button>
       </view>
     </view>
-  </view>
-  <view class="card empty" wx:else>暂无委派任务</view>
-  <view class="photo-preview-mask" wx:if="{{previewImagePath}}" bindtap="closePhotoPreview">
-    <view class="photo-preview-panel" catchtap="keepPhotoPreview">
-      <image class="photo-preview-image" src="{{previewImagePath}}" mode="aspectFit" />
-      <button class="photo-preview-close" bindtap="closePhotoPreview">关闭</button>
-    </view>
-  </view>
-</view>
+</template>

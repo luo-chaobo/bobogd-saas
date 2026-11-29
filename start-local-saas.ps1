@@ -97,8 +97,8 @@ if (-not $settings.tenantAdminPassword) {
   $settings | ConvertTo-Json | Set-Content -LiteralPath $settingsPath -Encoding UTF8
 }
 if (-not $settings.tenantProvisionerUser) {
-  $tenantProvisionerUser = Read-Host "MySQL tenant database provisioner user [root]"
-  if ([string]::IsNullOrWhiteSpace($tenantProvisionerUser)) { $tenantProvisionerUser = "root" }
+  $tenantProvisionerUser = Read-Host "MySQL tenant database provisioner user [bobo_local_provisioner]"
+  if ([string]::IsNullOrWhiteSpace($tenantProvisionerUser)) { $tenantProvisionerUser = "bobo_local_provisioner" }
   $settings | Add-Member -MemberType NoteProperty -Name tenantProvisionerUser -Value $tenantProvisionerUser -Force
 }
 if (-not $settings.tenantProvisionerPassword) {

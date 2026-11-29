@@ -32,17 +32,22 @@ test("business API routes resolve to a module while platform and login routes re
   assert.equal(featureForApiPath("/api/report-context"), "dispatch");
   assert.equal(featureForApiPath("/api/schedule-events"), "dashboard");
   assert.equal(featureForApiPath("/api/customer-portal/orders"), "orders");
+  assert.equal(featureForApiPath("/api/deliveries/complete"), "delivery");
+  assert.equal(featureForApiPath("/api/delivery-trips/start"), "delivery");
+  assert.equal(featureForApiPath("/api/orders/update"), "orders");
   assert.equal(featureForApiPath("/api/platform/tenants"), null);
   assert.equal(featureForApiPath("/api/login"), null);
   assert.equal(isKnownUngatedApiPath("/api/bootstrap"), true);
   assert.equal(isKnownUngatedApiPath("/api/unknown-business-route"), false);
-  assert.equal(featureForApiPath("/api/dispatch-board/route-toggle"), "dispatch");
+  assert.equal(featureForApiPath("/api/dispatch-board/route-toggle"), "dashboard");
+  assert.equal(featureForApiPath("/api/dispatch-board/route-schedule"), "dashboard");
 });
 
 test("feature catalog includes stable navigation metadata and unique keys", () => {
   const expected = [
     ["dashboard", "生产总览", "dashboard"], ["customers", "客户资料", "customers"],
     ["orders", "订单工单", "orders"], ["dispatch", "派工路线", "dispatch"],
+    ["delivery", "配送管理", "deliveries"],
     ["quality", "质检详情", "exceptions"], ["customerFeedback", "客户反馈", "customerFeedback"],
     ["history", "历史查询", "history"], ["reports", "基础报表", "reports"],
     ["settings", "基础设置", "settings"], ["outsourcing", "外协监管", "outsourcing"],
@@ -96,8 +101,8 @@ test("feature plan writes preserve the selected stable module keys", async () =>
     return sql.includes("SELECT plan_id") ? [[]] : [{ affectedRows: 1 }];
   } });
 
-  await store.saveFeaturePlan({ planId: "vip", name: "VIP", modules: ["dashboard", "orders", "outsourcing"], actorUserId: "admin" });
+  await store.saveFeaturePlan({ planId: "vip", name: "VIP", modules: ["dashboard", "orders", "delivery", "outsourcing"], actorUserId: "admin" });
 
   const upsert = statements.find(({ sql }) => sql.includes("INSERT INTO saas_feature_plans"));
-  assert.deepEqual(JSON.parse(upsert.params[3]), ["dashboard", "orders", "outsourcing"]);
+  assert.deepEqual(JSON.parse(upsert.params[3]), ["dashboard", "orders", "delivery", "outsourcing"]);
 });

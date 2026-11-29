@@ -1,6 +1,5 @@
 const api = require("../../utils/api");
 const config = require("../../utils/config");
-const tvToken = require("../../utils/tv-token");
 
 function withMobileFlag(url, viewerToken = "") {
   if (!url) return url;
@@ -26,8 +25,8 @@ Page({
       return;
     }
     try {
-      const cached = tvToken.getCachedTvViewerToken();
-      const token = cached || await tvToken.prepareTvViewerToken(api.request);
+      const token = (await api.request("/api/tv-viewer-token")).token;
+      if (!token) throw new Error("看板身份令牌获取失败");
       this.setData({ canView: true, loading: false, tvUrl: withMobileFlag(config.tvUrl, token) });
     } catch (err) {
       this.setData({ loading: false, error: err.message || "生产看板加载失败" });

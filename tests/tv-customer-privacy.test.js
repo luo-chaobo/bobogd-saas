@@ -14,7 +14,8 @@ function seedDatabase() {
   fs.mkdirSync(path.join(tempRoot, "public"), { recursive: true });
   fs.mkdirSync(path.join(tempRoot, "lib"), { recursive: true });
   fs.copyFileSync(path.join(root, "server.js"), path.join(tempRoot, "server.js"));
-  fs.copyFileSync(path.join(root, "lib", "weapp-image.js"), path.join(tempRoot, "lib", "weapp-image.js"));
+  fs.cpSync(path.join(root, "lib"), path.join(tempRoot, "lib"), { recursive: true });
+  fs.cpSync(path.join(root, "db"), path.join(tempRoot, "db"), { recursive: true });
   fs.writeFileSync(path.join(tempRoot, "public", "index.html"), "test", "utf8");
   fs.writeFileSync(path.join(tempRoot, "data", "db.json"), JSON.stringify({
     users: [
@@ -70,8 +71,8 @@ async function run() {
   seedDatabase();
   child = spawn(process.execPath, ["server.js"], {
     cwd: tempRoot,
-    env: { ...process.env, PORT: String(port), DB_DRIVER: "json", TV_VIEW_TOKEN_SECRET: "", WX_APP_SECRET: "" },
-    stdio: "ignore"
+    env: { ...process.env, NODE_PATH: path.join(root, "node_modules"), PORT: String(port), DB_DRIVER: "json", TV_VIEW_TOKEN_SECRET: "", WX_APP_SECRET: "" },
+    stdio: "inherit"
   });
   await waitForServer();
 
@@ -126,7 +127,7 @@ async function run() {
   const miniBoard = fs.readFileSync(path.join(root, "miniprogram", "pages", "board", "board.wxml"), "utf8");
   assert.ok(web.includes("/api/tv-viewer-token"));
   assert.ok(tv.includes("viewerToken"));
-  assert.ok(miniTv.includes("tvToken.prepareTvViewerToken"));
+  assert.ok(miniTv.includes('api.request("/api/tv-viewer-token")'));
   assert.ok(miniTvToken.includes("/api/tv-viewer-token"));
   assert.ok(miniBoard.includes("viewBoardCustomer"));
   console.log("tv-customer-privacy: ok");

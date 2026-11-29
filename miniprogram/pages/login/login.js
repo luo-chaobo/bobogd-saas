@@ -35,6 +35,9 @@ Page({
   onCompanySlug(e) {
     this.setData({ companySlug: String(e.detail.value || "").trim().toLowerCase() });
   },
+  onCompanyBlur() {
+    if (!this.data.companySlug) this.setData({ companySlug: "future-machinery" });
+  },
   onPassword(e) {
     this.setData({ password: e.detail.value });
   },
@@ -46,7 +49,8 @@ Page({
         wx.showToast({ title: "请填写手机号和密码", icon: "none" });
         return;
       }
-      const companySlug = String(this.data.companySlug || "").trim().toLowerCase();
+      const companySlug = String(this.data.companySlug || "future-machinery").trim().toLowerCase() || "future-machinery";
+      this.setData({ companySlug });
       const data = await api.login(phone, password, companySlug);
       api.setAccountContext(data);
       wx.setStorageSync("work_company_slug", companySlug);

@@ -193,6 +193,10 @@
         text-align: center;
         color: #64748b;
       }
+      .qr-grid > .loading {
+        grid-column: 1 / -1;
+        padding: 15mm 0;
+      }
 
       @page {
         size: A4;
@@ -242,8 +246,10 @@
       }
 
       async function api(path) {
-        const user = JSON.parse(localStorage.getItem("work_user") || "null");
-        const res = await fetch(path, { headers: { "x-user-id": user ? user.id : "" } });
+        const user = JSON.parse(sessionStorage.getItem("work_user") || "null");
+        const token = sessionStorage.getItem("work_session") || "";
+        const company = sessionStorage.getItem("work_company_slug") || "future-machinery";
+        const res = await fetch(path, { headers: { "x-user-id": user ? user.id : "", "x-company-slug": company, ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "请求失败");
         return data;
@@ -276,26 +282,20 @@
               <aside class="order-note ${noteSizeClass(orderNote)}"><strong>订单备注</strong><div class="order-note-content">${esc(orderNote || "无备注")}</div></aside>
             </section>
             <section class="qr-grid">
-              ${routes.map((route) => {
-                // 1. 动态获取您当前网站的域名，并拼凑出完整的报工网址
-                const scanUrl = `${window.location.origin}/scan.html?routeToken=${route.qrToken}`;
-                // 2. 调用全球最稳定的专业二维码 API 生成极其标准的二维码图片
-                const safeQrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(scanUrl)}`;
-
+              ${routes.length ? routes.map((route) => {
                 return `
                 <article class="qr-card">
                   <div class="route-title"><span>${route.sequence}. ${esc(route.processName)}</span><span>${esc(route.status)}</span></div>
                   <div class="qr-pair">
                     <div class="qr-kind">
                       <img
-                        src="/api/qr/route/${encodeURIComponent(route.id)}/weapp.png"
+                        data-qr-url="/api/qr/route/${encodeURIComponent(route.id)}/weapp.png"
                         alt="${esc(route.processName)}微信小程序码"
-                        data-weapp-code
                       />
                       微信扫一扫
                     </div>
                     <div class="qr-kind">
-                      <img src="${safeQrUrl}" alt="${esc(route.processName)}标准二维码" crossorigin="anonymous" />
+                      <img data-qr-url="/api/qr/route/${encodeURIComponent(route.id)}.svg" alt="${esc(route.processName)}标准二维码" />
                       小程序内扫码
                     </div>
                   </div>
@@ -305,22 +305,25 @@
                   </div>
                 </article>
                 `;
-              }).join("")}
+              }).join("") : '<div class="loading">当前工单没有可查看的工序，请检查委派关系和权限。</div>'}
             </section>
           `;
-          document.querySelectorAll("[data-weapp-code]").forEach((image) => {
-            image.addEventListener("error", async () => {
-              let message = "小程序码生成失败";
-              try {
-                const response = await fetch(image.src);
-                const data = await response.json();
-                message = data.error || message;
-              } catch {}
+          document.querySelectorAll("[data-qr-url]").forEach(async (image) => {
+            try {
+              const token = sessionStorage.getItem("work_session") || "";
+              const company = sessionStorage.getItem("work_company_slug") || "future-machinery";
+              const response = await fetch(image.dataset.qrUrl, { headers: { "x-company-slug": company, ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
+              if (!response.ok) {
+                const data = await response.json().catch(() => ({}));
+                throw new Error(data.error || "二维码生成失败");
+              }
+              image.src = URL.createObjectURL(await response.blob());
+            } catch (reason) {
               const error = document.createElement("div");
               error.className = "qr-error";
-              error.textContent = message;
+              error.textContent = reason.message || "二维码生成失败";
               image.replaceWith(error);
-            }, { once: true });
+            }
           });
         } catch (error) {
           page.innerHTML = `<div class="loading">${esc(error.message)}</div>`;

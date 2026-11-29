@@ -13,11 +13,12 @@
     orders: [],
     tab: "units",
     unitView: "detail",
+    relationsOnly: false,
     selectedPartnerId: "",
     unitTaskLimit: 8,
     unitSearch: "",
     taskSearch: "",
-    taskStatus: "all",
+    taskStatus: "processing",
     openGroups: new Set(),
     taskGroupsInitialized: false,
     taskGroupLimits: new Map(),
@@ -32,7 +33,7 @@
   };
 
   const permissionNames = { tasks: "任务承接", progress: "进度", exceptions: "异常", attachments: "附件", quality: "质检与返修", delivery: "发货验收" };
-  const statusNames = { sent: "待外协确认", accepted: "生产中", in_progress: "生产中", blocked: "有阻塞", submitted: "外协已发货，待未来机械验收", accepted_by_owner: "订单已完成", revision_requested: "返修中", cancelled: "已取消" };
+  const statusNames = { sent: "待外协确认", accepted: "生产中", in_progress: "生产中", blocked: "有阻塞", submitted: "已送回，待未来机械验收", accepted_by_owner: "已验收", revision_requested: "返修中", cancelled: "已取消" };
   let pendingAttentionStatus = "";
   let ownerArchiveTimer = null;
 
@@ -153,7 +154,7 @@
               <label class="om-field"><span>开始日期</span><input name="startsAt" type="date" required /></label>
               <label class="om-field"><span>结束日期</span><input name="endsAt" type="date" required /></label>
               <fieldset class="om-permissions"><legend>允许查看或处理</legend>
-                ${Object.entries(permissionNames).map(([key, name]) => `<label><input type="checkbox" name="permission" value="${key}" ${["tasks", "progress", "exceptions", "attachments"].includes(key) ? "checked" : ""}><span>${name}</span></label>`).join("")}
+                ${Object.entries(permissionNames).map(([key, name]) => `<label><input type="checkbox" name="permission" value="${key}" checked><span>${name}</span></label>`).join("")}
                 <p class="om-hint om-wide">“任务承接”允许外协确认收到订单；“发货验收”允许外协完成工序后提交发货，供未来机械验收；“质检与返修”允许委托方处理验收和返修。</p>
               </fieldset>
             </div>
@@ -162,7 +163,7 @@
         </dialog>
         <dialog id="om-task-dialog" class="om-dialog">
           <form id="om-task-form" class="om-dialog-form">
-            <div class="om-dialog-head"><div><h2>委派生产任务</h2><p>外协确认承接后生产，完成全部工序并发货后提交验收。</p></div><button class="om-icon-button" type="button" data-close="task" aria-label="关闭">×</button></div>
+            <div class="om-dialog-head"><div><h2>委派生产任务</h2><p>外协完成全部工序后送回未来机械验收，由未来机械向客户发货。</p></div><button class="om-icon-button" type="button" data-close="task" aria-label="关闭">×</button></div>
             <div class="om-form-grid">
               <label class="om-field"><span>委派关系</span><select name="delegationId" id="om-delegation-select" required></select></label>
               <label class="om-field"><span>来源订单</span><select name="orderId" id="om-order-select" required></select></label>
@@ -210,10 +211,9 @@
   }
 
   function taskMatchesFilter(task, status) {
-    if (!taskWithinOwnerSupervision(task)) return false;
     if (status === "processing") return !["accepted_by_owner", "cancelled"].includes(task.status);
     if (status === "attention") return isAttentionStatus(task.status);
-    return status === "all" || task.status === status;
+    return status === "all" || task.status === status || (status === "in_progress" && task.status === "accepted");
   }
 
   function scheduleOwnerArchive() {
@@ -256,8 +256,10 @@
   function unitList() {
     const query = state.unitSearch.trim().toLocaleLowerCase();
     const today = todayText();
-    const partners = state.partners.filter((partner) => !query || `${partner.name} ${partner.tenantId}`.toLocaleLowerCase().includes(query));
-    if (!partners.length) return `<div class="om-empty-state">${state.partners.length ? "没有符合条件的单位" : "暂无已开通的外协单位"}</div>`;
+    const activePartnerIds = new Set(activeDelegations().map((item) => item.partnerTenantId));
+    const availablePartners = state.partners.filter((partner) => !state.relationsOnly || activePartnerIds.has(partner.tenantId));
+    const partners = availablePartners.filter((partner) => !query || `${partner.name} ${partner.tenantId}`.toLocaleLowerCase().includes(query));
+    if (!partners.length) return `<div class="om-empty-state">${state.relationsOnly ? "暂无已建立有效关系的下游租户" : state.partners.length ? "没有符合条件的单位" : "暂无已开通的外协单位"}</div>`;
     return partners.map((partner) => {
       const relations = relationsForPartner(partner.tenantId);
       const tasks = tasksForPartner(partner.tenantId);
@@ -283,7 +285,7 @@
     const partner = state.partners.find((item) => item.tenantId === state.selectedPartnerId);
     if (!partner) return `<section class="om-detail"><div class="om-empty-state">选择左侧外协单位查看关系和任务。</div></section>`;
     const relations = relationsForPartner(partner.tenantId);
-    const tasks = tasksForPartner(partner.tenantId);
+    const tasks = tasksForPartner(partner.tenantId).filter((task) => taskMatchesFilter(task, "processing"));
     const currentRelations = relations.filter((item) => isCurrentDelegation(item));
     const historyRelations = relations.filter((item) => !currentRelations.includes(item));
     const visibleTasks = tasks.slice(0, state.unitTaskLimit);
@@ -369,12 +371,12 @@
   function taskActions(task) {
     const choices = task.side === "partner" ? {
       sent: [["确认承接", "accepted", "tasks"], ["拒绝任务", "cancelled", "tasks"]],
-      accepted: [["提交验收", "submitted", "delivery"], ["报告阻塞", "blocked", "exceptions"]],
-      in_progress: [["提交验收", "submitted", "delivery"], ["报告阻塞", "blocked", "exceptions"]],
-      blocked: [["解除阻塞", "in_progress", "progress"], ["提交验收", "submitted", "delivery"]],
-      revision_requested: [["继续生产", "in_progress", "progress"], ["提交验收", "submitted", "delivery"], ["报告阻塞", "blocked", "exceptions"]],
+      accepted: [["送回未来机械并提交验收", "submitted", "delivery"], ["报告阻塞", "blocked", "exceptions"]],
+      in_progress: [["送回未来机械并提交验收", "submitted", "delivery"], ["报告阻塞", "blocked", "exceptions"]],
+      blocked: [["解除阻塞", "in_progress", "progress"], ["送回未来机械并提交验收", "submitted", "delivery"]],
+      revision_requested: [["继续生产", "in_progress", "progress"], ["送回未来机械并提交验收", "submitted", "delivery"], ["报告阻塞", "blocked", "exceptions"]],
     }[task.status] || [] : ["sent", "accepted", "in_progress"].includes(task.status) && !(task.production?.completedQty > 0) ? [["取消委派", "cancelled", "tasks"]]
-      : task.status === "submitted" ? [["确认验收并完成订单", "accepted_by_owner", "quality"], ["要求返修", "revision_requested", "quality"]] : [];
+      : task.status === "submitted" ? [["确认收货并验收", "accepted_by_owner", "quality"], ["要求返修", "revision_requested", "quality"]] : [];
     const permissions = new Set(task.permissions || []);
     const allowed = choices.filter(([, , permission]) => task.side !== "partner" || (task.relationActive && permissions.has(permission)));
     const routes = task.production?.routes || [];
@@ -410,7 +412,7 @@
         : "";
     return `<section id="om-task-center" class="om-task-center">${attentionNotice}<div class="om-task-filters">
       <label class="om-search"><span class="om-sr-only">搜索任务</span><input id="om-task-search" type="search" placeholder="搜索单位、工单或产品" value="${esc(state.taskSearch)}"></label>
-      <label class="om-filter"><span class="om-sr-only">任务状态</span><select id="om-task-status"><option value="all">全部状态</option>${state.isOwner ? `<option value="processing" ${state.taskStatus === "processing" ? "selected" : ""}>处理中任务</option><option value="attention" ${state.taskStatus === "attention" ? "selected" : ""}>待跟进</option>` : ""}${Object.entries(statusNames).map(([key, label]) => `<option value="${key}" ${state.taskStatus === key ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+      <label class="om-filter"><span class="om-sr-only">任务状态</span><select id="om-task-status"><option value="processing" ${state.taskStatus === "processing" ? "selected" : ""}>处理中任务</option><option value="all" ${state.taskStatus === "all" ? "selected" : ""}>全部状态（含历史）</option>${state.isOwner ? `<option value="attention" ${state.taskStatus === "attention" ? "selected" : ""}>待跟进</option>` : ""}${Object.entries(statusNames).filter(([key]) => key !== "accepted").map(([key, label]) => `<option value="${key}" ${state.taskStatus === key ? "selected" : ""}>${label}</option>`).join("")}</select></label>
       ${state.isOwner ? `<button type="button" class="om-button" data-open="task">新建委派任务</button>` : ""}
     </div>
       <div class="om-group-list">${groups.length ? groups.map(([partnerId, items], index) => {
@@ -430,7 +432,7 @@
     const title = state.root.querySelector("#om-title");
     const subtitle = state.root.querySelector("#om-subtitle");
     if (title) title.textContent = owner ? "外协监管" : "委派任务";
-    if (subtitle) subtitle.textContent = owner ? "按外协单位管理委派关系、生产任务和交付进度。" : "确认承接后安排生产；全部工序完成并发货后提交验收。";
+    if (subtitle) subtitle.textContent = owner ? "按外协单位管理委派关系、生产任务和交付进度。" : "全部工序完成后送回未来机械验收，由未来机械向客户发货。";
     const headActions = state.root.querySelector(".om-header-actions");
     if (headActions && owner) headActions.innerHTML = `<button class="om-button om-button-light" type="button" data-om-action="refresh">刷新</button><button class="om-button" type="button" data-open="delegation">建立外协关系</button>`;
     content.innerHTML = `${state.error ? `<div class="om-error" role="alert">${esc(state.error)} <button type="button" class="om-text-button" data-om-action="refresh">重试</button></div>` : ""}${owner ? stats() : ""}${tabs()}${owner && state.tab === "units" ? unitsView() : tasksView()}`;
@@ -544,7 +546,7 @@
     state.error = "";
     render();
     try {
-      const [outsourcing, bootstrap] = await Promise.all([api("/api/outsourcing"), api("/api/bootstrap")]);
+      const [outsourcing, bootstrap] = await Promise.all([api("/api/outsourcing?includeHistory=1"), api("/api/bootstrap")]);
       if (!state.root?.isConnected) return;
       const user = currentUser();
       const manager = ["owner", "manager", "admin"].some((role) => user?.role === role || user?.roles?.includes(role));
@@ -676,7 +678,7 @@
   async function updateTaskStatus(taskId, status) {
     try {
       await api(`/api/outsourcing/tasks/${encodeURIComponent(taskId)}/status`, { method: "POST", body: JSON.stringify({ status }) });
-      const messages = { accepted: "已确认承接委派任务", cancelled: "任务已取消", in_progress: "阻塞已解除，可继续报工", blocked: "阻塞情况已提交给委托方", submitted: "外协已提交发货，等待未来机械验收", accepted_by_owner: "已确认验收，订单已完成", revision_requested: "已要求外协单位返修" };
+      const messages = { accepted: "已确认承接委派任务", cancelled: "任务已取消", in_progress: "阻塞已解除，可继续报工", blocked: "阻塞情况已提交给委托方", submitted: "已提交送回，等待未来机械验收", accepted_by_owner: "已确认收货验收，请由未来机械安排向客户发货", revision_requested: "已要求外协单位返修" };
       state.message = messages[status] || "任务状态已更新";
       await refresh();
       window.boboRefreshOutsourcingBadges?.();
@@ -787,7 +789,7 @@
       }
       if (button.dataset.closeProof !== undefined) { proofDialog.close(); return; }
       if (button.dataset.closeDrawing !== undefined) { drawingDialog.close(); return; }
-      if (button.dataset.tab) { state.tab = button.dataset.tab; if (button.dataset.tab === "units") state.unitView = "detail"; render(); return; }
+      if (button.dataset.tab) { state.tab = button.dataset.tab; if (button.dataset.tab === "units") { state.unitView = "detail"; state.relationsOnly = false; } render(); return; }
       if (button.dataset.partner) { state.selectedPartnerId = button.dataset.partner; state.unitView = "detail"; state.unitTaskLimit = 8; render(); return; }
       if (button.dataset.open) { openDialog(button.dataset.open, button.dataset.taskPartner || button.dataset.newPartner || ""); return; }
       if (button.dataset.close) { root.querySelector(`#om-${button.dataset.close}-dialog`).close(); return; }
@@ -800,7 +802,12 @@
         render();
         return;
       }
-      if (button.dataset.taskId && button.dataset.taskStatus) updateTaskStatus(button.dataset.taskId, button.dataset.taskStatus);
+      if (button.dataset.taskId && button.dataset.taskStatus) {
+        const status = button.dataset.taskStatus;
+        if (status === "submitted" && !window.confirm("确认已将产品送回未来机械？未来机械验收后负责向客户发货。")) return;
+        if (status === "accepted_by_owner" && !window.confirm("确认已收到产品并验收通过？后续由未来机械向客户发货。")) return;
+        updateTaskStatus(button.dataset.taskId, status);
+      }
     });
     root.addEventListener("input", (event) => {
       if (event.target.id === "om-unit-search") { state.unitSearch = event.target.value; render(); const input = root.querySelector("#om-unit-search"); input?.focus(); input?.setSelectionRange(input.value.length, input.value.length); }
@@ -850,12 +857,15 @@
     if (statistic === "partners") {
       state.tab = "units";
       state.unitView = "detail";
+      state.relationsOnly = false;
       state.unitSearch = "";
     } else if (statistic === "relations") {
       state.tab = "units";
-      state.unitView = "relations";
+      state.unitView = "detail";
+      state.relationsOnly = true;
       state.unitSearch = "";
-      target = "#om-active-relations";
+      state.selectedPartnerId = activeDelegations()[0]?.partnerTenantId || "";
+      target = "#om-unit-list";
     } else if (statistic === "processing" || statistic === "attention") {
       state.tab = "tasks";
       state.taskStatus = statistic;

@@ -82,6 +82,14 @@ legend { padding: 0 5px; color: #52676e; font-size: 13px; }
 .modal::backdrop { background: #10242fcc; }
 .narrow-modal { width: min(440px, calc(100% - 28px)); }
 .detail-modal { width: min(1000px, calc(100% - 28px)); }
+.delete-modal { text-align: center; }
+.delete-icon { display: grid; place-items: center; width: 46px; height: 46px; margin: 0 auto 12px; border-radius: 50%; background: #fff0e8; color: #a64923; font-size: 26px; font-weight: 700; }
+.delete-modal h2 { margin: 0 0 8px; }
+.delete-modal > .muted { line-height: 1.6; }
+.delete-warning { display: grid; gap: 5px; margin: 18px 0; padding: 14px; border-radius: 10px; background: #fff7f2; color: #8c3c20; text-align: left; }
+.delete-warning span { font-size: 13px; line-height: 1.5; }
+.danger-button { border-color: #b94725; background: #b94725; color: #fff; }
+.danger-button:hover { background: #96371c; }
 .modal-head { align-items: flex-start; margin-bottom: 18px; }
 .modal-head p { margin: 6px 0 0; }
 .icon-button { width: 34px; height: 34px; border: 1px solid #cbd9db; border-radius: 8px; background: #fff; color: #17313b; font-size: 22px; cursor: pointer; }

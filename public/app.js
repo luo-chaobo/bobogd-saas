@@ -1077,7 +1077,7 @@ function dashboard(data) {
     const completedDate = shanghaiDateKey(w.completedAt);
     return completedDate && completedDate >= state.dashboardFinishedFrom && completedDate <= state.dashboardFinishedTo;
   }).length;
-  const dispatchBoardButton = data.permissions?.viewBoardCustomer
+  const dispatchBoardButton = data.permissions?.viewDispatchBoard
     ? '<button class="btn secondary" data-action="openDispatchBoard">派工看板</button>'
     : "";
   return `
@@ -1331,6 +1331,8 @@ function dispatchPage(data) {
                   `
                 )
                 .join("")}
+              </div>`}
+              ${collapsed ? "" : `<div class="dispatch-work-footer">
                 <div class="add-route-row">
                   <select id="newProcess_${w.id}" data-new-process="${w.id}">${processOptions(data)}</select>
                   <button class="btn" data-add-route="${w.id}">新增工序</button>
@@ -1891,13 +1893,13 @@ function adminNavigation(data, pureDriver) {
     ["settings", "基础设置"],
     ["outsourcing", "外协监管"],
   ];
-  const moduleKeys = { dashboard: "dashboard", customers: "customers", dispatch: "dispatch", exceptions: "quality", deliveries: "orders", customerFeedback: "customerFeedback", history: "history", reports: "reports", auditLogs: "auditLogs", settings: "settings", outsourcing: "outsourcing" };
+  const moduleKeys = { dashboard: "dashboard", customers: "customers", dispatch: "dispatch", exceptions: "quality", deliveries: "delivery", customerFeedback: "customerFeedback", history: "history", reports: "reports", auditLogs: "auditLogs", settings: "settings", outsourcing: "outsourcing" };
   return views.flatMap(([view, fallbackName]) => {
     const moduleKey = moduleKeys[view];
     const module = catalog.find((item) => item.key === moduleKey);
     if (!module || !featureModules.has(moduleKey)) return [];
     if (pureDriver && view !== "deliveries") return [];
-    if (view === "deliveries" && !pureDriver && !data.permissions?.manageDeliveries) return [];
+    if (view === "deliveries" && !pureDriver && !data.permissions?.editOrders) return [];
     if (view === "customerFeedback" && !data.permissions?.manageCustomerFeedback) return [];
     if (view === "auditLogs" && !data.permissions?.viewAuditLogs) return [];
     return [[view, pureDriver ? "配送任务" : module.name || fallbackName]];
@@ -1939,10 +1941,7 @@ function adminShell() {
   const nav = catalog.map((module) => {
     if (!featureModules.has(module.key)) return "";
     if (module.key === "orders") {
-      const delivery = viewNames.has("deliveries")
-        ? `<button class="${state.view === "deliveries" ? "active" : ""}" data-view="deliveries">${escapeHtml(viewNames.get("deliveries"))}</button>`
-        : "";
-      return `${pureDriver ? "" : ordersNavigation(data)}${delivery}`;
+      return pureDriver ? "" : ordersNavigation(data);
     }
     if (module.view && viewNames.has(module.view)) {
       const badges = module.view === "outsourcing"
@@ -2575,7 +2574,7 @@ function bindEvents() {
     btn.onclick = () => deleteCustomer(btn.dataset.deleteCustomer);
   });
   document.querySelectorAll("[data-print-qr-sheet]").forEach((btn) => {
-    btn.onclick = () => window.open(`/qr-print.html?v=20260906-customer-title&workOrderId=${encodeURIComponent(btn.dataset.printQrSheet)}`, "_blank");
+    btn.onclick = () => window.open(`/qr-print.html?v=20261116-tenant-auth&workOrderId=${encodeURIComponent(btn.dataset.printQrSheet)}`, "_blank");
   });
   document.querySelectorAll("[data-delete-user]").forEach((btn) => {
     btn.onclick = () => deleteUser(btn.dataset.deleteUser);

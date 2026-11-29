@@ -36,10 +36,10 @@ Page({
   },
   async refreshAccountAndLoad() {
     try {
-      const [user, bootstrap] = await Promise.all([api.refreshUser(), api.request("/api/bootstrap")]);
+      const user = await api.refreshUser();
       this.setData({
         upstreamCustomer: user.tenantType === "upstream_customer",
-        customerCompanyTitle: this.formatCustomerCompanyTitle(bootstrap.companyName),
+        customerCompanyTitle: this.formatCustomerCompanyTitle(user.companyName),
       });
       const tabBar = this.getTabBar && this.getTabBar();
       if (tabBar) {
@@ -49,6 +49,11 @@ Page({
       await this.load();
       if (user.tenantType !== "upstream_customer") this.prepareTvViewerToken();
     } catch (err) {
+      if (err.statusCode === 401) {
+        api.logout();
+        wx.reLaunch({ url: "/pages/login/login" });
+        return;
+      }
       wx.showToast({ title: err.message, icon: "none" });
     }
   },
@@ -70,7 +75,7 @@ Page({
         return;
       }
       const [data, completion, account] = await Promise.all([
-        api.request("/api/dashboard"),
+        api.request("/api/dashboard?scope=mobile"),
         api.request(`/api/mobile/completions?period=${this.data.completionPeriod}`),
         api.request("/api/me")
       ]);
@@ -99,6 +104,11 @@ Page({
         }
       });
     } catch (err) {
+      if (err.statusCode === 401) {
+        api.logout();
+        wx.reLaunch({ url: "/pages/login/login" });
+        return;
+      }
       wx.showToast({ title: err.message, icon: "none" });
     }
   },

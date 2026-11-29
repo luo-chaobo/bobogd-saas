@@ -98,6 +98,11 @@
             </div>
             <p class="hint">开户时会创建该租户的独立业务数据库。后续费用授权可在租户详情中单独追加。</p>
           </section>
+          <section id="databaseGrantPanel" class="hint hidden">
+            <h3>数据库配置待重试</h3>
+            <p>该租户已创建，但数据库授权未完成。点击下方按钮，由平台自动重试授权并检查数据库连接。</p>
+            <div class="modal-actions"><button id="completeDatabaseGrant" type="button" class="button">自动授权并启用租户</button></div>
+          </section>
           <p id="createError" class="form-error" role="status" aria-live="polite"></p>
           <div class="modal-actions"><button id="createBack" type="button" class="button secondary hidden">上一步</button><button id="createNext" type="button" class="button">下一步</button><button id="createSubmit" class="button hidden">创建租户并授权</button></div>
         </form>
@@ -114,8 +119,16 @@
           <div class="modal-actions"><button class="button">确认重置</button></div>
         </form>
       </dialog>
+      <dialog id="deleteTenantDialog" class="modal narrow-modal delete-modal" aria-labelledby="deleteTenantTitle" aria-describedby="deleteTenantDescription">
+        <div class="delete-icon" aria-hidden="true">!</div>
+        <h2 id="deleteTenantTitle">永久删除租户</h2>
+        <p id="deleteTenantDescription" class="muted"></p>
+        <div class="delete-warning"><strong>删除后无法恢复</strong><span>租户账号、授权记录和该租户的独立业务数据库都会被删除。</span></div>
+        <p id="deleteTenantError" class="form-error hidden" role="alert" aria-live="assertive"></p>
+        <div class="modal-actions"><button id="cancelDeleteTenant" type="button" class="button secondary">取消</button><button id="confirmDeleteTenant" type="button" class="button danger-button">永久删除</button></div>
+      </dialog>
       <p id="message" role="status" aria-live="polite"></p>
     </main>
-    <script src="/platform-admin.js?v=20261113-tenant-kind-label-cleanup"></script>
+    <script src="/platform-admin.js?v=20261120-tenant-delete-v4"></script>
   </body>
 </html>

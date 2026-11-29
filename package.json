@@ -16,7 +16,8 @@
   "dependencies": {
     "exceljs": "4.4.0",
     "jszip": "3.10.1",
-    "mysql2": "^3.11.5"
+    "mysql2": "^3.11.5",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "eslint": "^10.15.0",
