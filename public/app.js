@@ -1153,7 +1153,7 @@ function workOrderTable(data, options = {}) {
                     <td><div class="progress"><div style="width:${w.progress}%"></div></div><span class="muted">${w.progress}%</span></td>
                     <td>${attachmentGroupButton(workOrderDrawings(data, w), `${w.workNo} ${w.productName}`)}</td>
                     <td>${w.hasException ? tag("异常") : tag("正常")}</td>
-                    <td class="note-cell">${escapeHtml(w.order?.note || "-")}</td>
+                    <td class="note-cell">${escapeHtml(w.order?.note || "")}</td>
                     ${canDelete || canEdit || canConfirm ? `<td><div class="actions">${canEdit ? `<button class="btn secondary compact" data-edit-order="${w.orderId}">编辑</button>` : ""}${canConfirm && w.creationStatus === "pending" ? `<button class="btn compact" data-confirm-platform-order="${w.orderId}">确认创建</button>` : ""}${canDelete ? `<button class="btn danger compact" data-delete-work-order="${w.id}">删除</button>` : ""}</div></td>` : ""}
                   </tr>
                 `
@@ -1940,9 +1940,7 @@ function adminShell() {
   const companyName = String(data.companyName || "租户名称未设置").trim();
   const nav = catalog.map((module) => {
     if (!featureModules.has(module.key)) return "";
-    if (module.key === "orders") {
-      return pureDriver ? "" : ordersNavigation(data);
-    }
+    if (module.key === "orders") return pureDriver ? "" : ordersNavigation(data);
     if (module.view && viewNames.has(module.view)) {
       const badges = module.view === "outsourcing"
         ? `<span class="nav-count-group" data-outsourcing-badges>${outsourcingBadgeMarkup(data.outsourcingBadges)}</span>`
@@ -2790,8 +2788,13 @@ async function handleAction(action) {
     toast("已刷新");
   }
   if (action === "openTv") {
-    if (state.dashboardSource === "all") window.open("/tv.html", "_blank");
-    else window.open(`/tv.html?source=${encodeURIComponent(state.dashboardSource)}`, "_blank");
+    const board = window.open("about:blank", "_blank");
+    if (!board) { toast("Browser blocked the board window"); return; }
+    try {
+      const data = await api("/api/tv-viewer-token");
+      const params = new URLSearchParams({ source: state.dashboardSource, viewerToken: data.token });
+      board.location.replace("/tv-large.html?" + params);
+    } catch (err) { board.close(); toast(err.message); }
   }
   if (action === "openMobileTv") {
     try {
@@ -2869,6 +2872,7 @@ async function handleAction(action) {
   if (action === "showOrderForm") {
     const form = el("orderForm");
     form.style.display = form.style.display === "none" ? "block" : "none";
+    if (form.style.display === "block") window.scrollTo({ top: 0, behavior: "smooth" });
   }
   if (action === "openDueDatePicker") {
     const picker = el("dueDatePicker");
