@@ -10,6 +10,10 @@ const { normalizeUnitPrice, calculateOrderTotal, createSerialQueue } = require("
 const { filterWorkOrderSources, finalOutsourceProcessCompletedAt, isOwnerTaskWithinSupervision } = require("./lib/outsourcing-history");
 const { customerPortalOrders, customerPortalSourceState, customerPortalTvDashboard, customerPortalWorkOrderIsActive, customerPortalWorkOrderStatus } = require("./lib/upstream-customer-portal");
 const { createTenantScheduleEvents } = require("./lib/tenant-schedule-events");
+const { createTvDeviceStore } = require("./lib/tv-device-store");
+const { createTvDeviceService } = require("./lib/tv-device-service");
+const { createDeviceSecret, hashDeviceSecret } = require("./lib/tv-device-credentials");
+const { readDeviceCookie, deviceCookie } = require("./lib/tv-device-cookie");
 const { readTenantTaskSnapshot, taskDifferencePaths } = require("./lib/saas-task-snapshot");
 const { auditRetentionMs } = require("./lib/audit-retention");
 const { hasEarlierUndeliveredEvent } = require("./lib/saas-outbox-order");
@@ -19,6 +23,8 @@ const { ROW_METADATA } = require("./lib/row-state-reader");
 const tenantScheduleEvents = createTenantScheduleEvents();
 const tvCacheByPool = new WeakMap();
 const normalizedRowPools = new WeakSet();
+const tvRegistrationAttempts = new Map();
+const tvBindingAttempts = new Map();
 
 const RELEASE_MANIFEST_FILE = path.join(__dirname, "release-manifest.json");
 const RELEASE_MANIFEST = fs.existsSync(RELEASE_MANIFEST_FILE)
@@ -726,6 +732,10 @@ function getSaasStore() {
   return saasStore;
 }
 
+function getTvDeviceService() {
+  return createTvDeviceService({ devices: createTvDeviceStore(createSaasCatalogPool()), tenants: getSaasStore() });
+}
+
 async function ensureSaasCatalog() {
   if (!SAAS_ENABLED) return;
   if (DB_DRIVER !== "mysql") throw new Error("SAAS_ENABLED=true requires DB_DRIVER=mysql");
@@ -802,6 +812,22 @@ async function resolveRequestTenant(req, res, url) {
     req.saasPlatformAdminId = payload.adminUserId;
     req.saasPlatformSessionId = payload.sessionId;
     return { tenantId: "platform", stateKey: MYSQL_STATE_KEY, platform: true };
+  }
+  if (req.method === "GET" && url.pathname === "/api/tv-dashboard" && url.searchParams.get("device") === "1") {
+    const credential = readDeviceCookie(req.headers.cookie);
+    const result = credential ? await getTvDeviceService().authorize(credential.deviceId, credential.secret) : { status: "unbound" };
+    if (result.status !== "active") {
+      send(res, 403, { error: "电视设备未授权或租户授权已失效", deviceStatus: result.status });
+      return null;
+    }
+    const userId = await store.findTenantAdminUserId(result.tenant.tenantId);
+    if (!userId) {
+      send(res, 403, { error: "租户管理员不可用", deviceStatus: "unavailable" });
+      return null;
+    }
+    req.tvDeviceViewer = true;
+    const featureModules = await store.getTenantFeatureModules(result.tenant);
+    return { ...result.tenant, tvViewerId: userId, featureModules, licenseActive: true };
   }
   const isTvViewerRoute = (req.method === "GET" && (
     url.pathname === "/api/tv-dashboard"
@@ -936,6 +962,35 @@ async function handlePlatformApi(req, res, url) {
   }
   if (req.method === "GET" && url.pathname === "/api/platform/tenants") {
     return send(res, 200, { tenants: await getSaasStore().listTenants() });
+  }
+  const tvDevicesMatch = url.pathname.match(/^\/api\/platform\/tenants\/([^/]+)\/tv-devices$/);
+  if (tvDevicesMatch && ["GET", "POST"].includes(req.method)) {
+    const tenantId = decodeURIComponent(tvDevicesMatch[1]);
+    const devices = createTvDeviceStore(createSaasCatalogPool());
+    if (req.method === "GET") return send(res, 200, { devices: await devices.list(tenantId) });
+    const now = Date.now();
+    for (const [key, value] of tvBindingAttempts) if (value.expires <= now) tvBindingAttempts.delete(key);
+    const attempt = tvBindingAttempts.get(req.saasPlatformSessionId) || { count: 0, expires: now + 60000 };
+    attempt.count += 1;
+    tvBindingAttempts.set(req.saasPlatformSessionId, attempt);
+    if (attempt.count > 20) return send(res, 429, { error: "尝试次数过多，请稍后重试" });
+    const body = await parseBody(req);
+    const label = typeof body.label === "string" ? body.label : "";
+    const ok = await getTvDeviceService().bind(String(body.code || ""), tenantId, label);
+    if (!ok) return send(res, 400, { error: "绑定码无效、已过期，或公司授权不可用" });
+    await getSaasStore().recordAudit({ actorUserId: req.saasPlatformAdminId, targetTenantId: tenantId,
+      action: "tv-device.bind", details: { label: label.trim() } });
+    return send(res, 200, { ok: true });
+  }
+  const tvDeviceMatch = url.pathname.match(/^\/api\/platform\/tenants\/([^/]+)\/tv-devices\/([^/]+)$/);
+  if (tvDeviceMatch && req.method === "DELETE") {
+    const tenantId = decodeURIComponent(tvDeviceMatch[1]);
+    const deviceId = decodeURIComponent(tvDeviceMatch[2]);
+    const ok = await createTvDeviceStore(createSaasCatalogPool()).revoke(deviceId, tenantId);
+    if (!ok) return send(res, 404, { error: "设备不存在或已经解绑" });
+    await getSaasStore().recordAudit({ actorUserId: req.saasPlatformAdminId, targetTenantId: tenantId,
+      action: "tv-device.revoke", entityId: deviceId });
+    return send(res, 200, { ok: true });
   }
   const tenantDeleteMatch = url.pathname.match(/^\/api\/platform\/tenants\/([^/]+)$/);
   if (req.method === "DELETE" && tenantDeleteMatch) {
@@ -3814,6 +3869,34 @@ function buildTvDashboard(db, showCustomer = false, includeDrawings = false, sou
 async function handleApi(req, res) {
   const url = new URL(req.url, `http://${req.headers.host}`);
   try {
+    if (SAAS_ENABLED && url.pathname === "/api/tv-device/status" && req.method === "GET") {
+      const credential = readDeviceCookie(req.headers.cookie);
+      const result = credential ? await getTvDeviceService().authorize(credential.deviceId, credential.secret) : { status: "unbound" };
+      res.setHeader("Cache-Control", "no-store");
+      return send(res, 200, { status: result.status });
+    }
+    if (SAAS_ENABLED && url.pathname === "/api/tv-device/register" && req.method === "POST") {
+      const credential = readDeviceCookie(req.headers.cookie);
+      const existing = credential ? await getTvDeviceService().authorize(credential.deviceId, credential.secret) : null;
+      if (existing && ["active", "tenant_suspended", "license_expired"].includes(existing.status)) {
+        return send(res, 409, { error: "设备已经绑定，请先在平台解除绑定" });
+      }
+      const address = String(req.socket.remoteAddress || "unknown");
+      const now = Date.now();
+      for (const [key, value] of tvRegistrationAttempts) if (value.expires <= now) tvRegistrationAttempts.delete(key);
+      const attempt = tvRegistrationAttempts.get(address) || { count: 0, expires: now + 60000 };
+      attempt.count += 1;
+      tvRegistrationAttempts.set(address, attempt);
+      if (attempt.count > 10) return send(res, 429, { error: "请求过于频繁，请稍后重试" });
+      const secret = createDeviceSecret();
+      const deviceId = `tv_${crypto.randomBytes(16).toString("hex")}`;
+      const code = String(crypto.randomInt(0, 100000000)).padStart(8, "0");
+      const expiresAt = new Date(now + 10 * 60 * 1000);
+      await createTvDeviceStore(createSaasCatalogPool()).register(deviceId, hashDeviceSecret(secret), code, expiresAt);
+      res.setHeader("Set-Cookie", deviceCookie(deviceId, secret));
+      res.setHeader("Cache-Control", "no-store");
+      return send(res, 201, { code, expiresAt: expiresAt.toISOString() });
+    }
     if (req.method === "GET" && url.pathname === "/api/external/health") {
       const enabled = SAAS_ENABLED
         ? Object.values(SAAS_TENANT_INTEGRATIONS).some((item) => item.inboundSecret)
@@ -4067,7 +4150,9 @@ async function handleApiWithTenant(req, res, url) {
     }
 
     if (req.method === "GET" && url.pathname === "/api/tv-dashboard") {
-      const viewer = tvViewerFromToken(db, url.searchParams.get("viewerToken"));
+      const viewer = req.tvDeviceViewer
+        ? db.users.find((user) => user.id === context.tvViewerId && user.active)
+        : tvViewerFromToken(db, url.searchParams.get("viewerToken"));
       if (SAAS_ENABLED && !viewer) return send(res, 401, { error: "看板身份已失效，请从公司系统重新打开" });
       if (context?.tenantType === "upstream_customer") {
         if (!context.sourceCustomerId) return send(res, 403, { error: "上游客户尚未绑定公司档案" });

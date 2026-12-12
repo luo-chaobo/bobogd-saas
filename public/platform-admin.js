@@ -312,7 +312,35 @@ async function openTenantDetails(tenantId) {
   document.getElementById("tenantDetailsTitle").textContent = details.tenant.name;
   document.getElementById("tenantDetailsSubtitle").textContent = `${details.tenant.slug} · ${details.tenant.tenantId}`;
   renderTenantDetails(details);
+  await renderTvDevices(tenantId);
   tenantDetailsDialog.showModal();
+}
+
+async function renderTvDevices(tenantId) {
+  const base = `/api/platform/tenants/${encodeURIComponent(tenantId)}/tv-devices`;
+  const { devices } = await api(base);
+  const section = document.createElement("section");
+  section.className = "detail-section";
+  section.innerHTML = `<h3>电视设备</h3><form id="tvDeviceBind" class="grid"><label>电视绑定码<input name="code" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" required></label><label>设备名称<input name="label" maxlength="120" placeholder="例如：车间电视"></label><button class="button">绑定电视</button></form><div class="table-wrap"><table><thead><tr><th>设备</th><th>状态</th><th>最近连接</th><th>操作</th></tr></thead><tbody>${devices.map((device) => `<tr><td>${escapeHtml(device.label || device.device_id)}</td><td>${device.status === "bound" ? (device.online ? "已绑定 · 在线" : "已绑定 · 离线") : "已解绑"}</td><td>${escapeHtml(device.last_seen_at || "从未连接")}</td><td>${device.status === "bound" ? `<button class="button button-small" data-tv-revoke="${escapeHtml(device.device_id)}">解绑</button>` : "—"}</td></tr>`).join("") || "<tr><td colspan='4'>暂无电视设备</td></tr>"}</tbody></table></div>`;
+  document.getElementById("tenantDetailsBody").append(section);
+  section.querySelector("#tvDeviceBind").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await api(base, { method: "POST", body: JSON.stringify(formObject(event.currentTarget)) });
+      section.remove();
+      await renderTvDevices(tenantId);
+      showMessage("电视设备已绑定");
+    } catch (error) { showMessage(error.message); }
+  });
+  section.querySelectorAll("[data-tv-revoke]").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("确定解除这台电视的绑定？")) return;
+    try {
+      await api(`${base}/${encodeURIComponent(button.dataset.tvRevoke)}`, { method: "DELETE" });
+      section.remove();
+      await renderTvDevices(tenantId);
+      showMessage("电视设备已解绑");
+    } catch (error) { showMessage(error.message); }
+  }));
 }
 
 function renderTenantDetails(details) {
