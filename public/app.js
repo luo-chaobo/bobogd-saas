@@ -199,7 +199,11 @@ async function api(path, options = {}) {
   headers["x-company-slug"] = authStorage.getItem("work_company_slug") || "future-machinery";
   const res = await fetch(path, { ...options, headers });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "请求失败");
+  if (!res.ok) {
+    const error = new Error(data.error || "请求失败");
+    error.code = data.code;
+    throw error;
+  }
   return data;
 }
 
@@ -242,6 +246,23 @@ function toast(text) {
   node.textContent = text;
   document.body.appendChild(node);
   setTimeout(() => node.remove(), 2200);
+}
+
+function showOrderError(error) {
+  if (error.code === "DUPLICATE_WORK_NO") {
+    const previousFocus = document.activeElement;
+    const backdrop = document.createElement("div");
+    backdrop.className = "dialog-backdrop";
+    backdrop.style.zIndex = "3000";
+    backdrop.innerHTML = '<section class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="duplicateWorkNoTitle" style="max-width:420px"><h3 id="duplicateWorkNoTitle">工单号已存在，请使用其他工单号</h3><div class="actions"><button type="button" class="btn">确定</button></div></section>';
+    const close = () => { backdrop.remove(); previousFocus?.focus(); };
+    backdrop.querySelector("button").onclick = close;
+    backdrop.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+    document.body.appendChild(backdrop);
+    backdrop.querySelector("button").focus();
+    return;
+  }
+  toast(error.message);
 }
 
 async function refresh() {
@@ -2909,7 +2930,7 @@ async function handleAction(action) {
       toast("订单和工单已创建");
       await refresh();
     } catch (err) {
-      toast(err.message);
+      showOrderError(err);
     }
   }
   if (action === "searchHistory") {
@@ -3178,7 +3199,7 @@ async function saveOrderEdit() {
     toast("订单已更新");
     await refresh();
   } catch (error) {
-    toast(error.message);
+    showOrderError(error);
   }
 }
 
@@ -3217,7 +3238,7 @@ async function saveRepeatOrder() {
   if (!source || !state.repeatOrderMode) return;
   const orderNo = el("repeatOrderNo").value.trim();
   if (!orderNo) return toast("新订单号必填");
-  if (orderNo === source.orderNo) return toast("新订单号不能与原订单号相同");
+  if (orderNo === source.orderNo) return showOrderError({ code: "DUPLICATE_WORK_NO" });
   try {
     await api("/api/orders/repeat", {
       method: "POST",
@@ -3238,7 +3259,7 @@ async function saveRepeatOrder() {
     await refresh();
     await searchHistory(true);
   } catch (error) {
-    toast(error.message);
+    showOrderError(error);
   }
 }
 

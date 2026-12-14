@@ -158,6 +158,13 @@ let tenantStateStore = null;
 let saasStore = null;
 const tenantDeliveryQueues = new Map();
 const serializeOrderNumberWrite = createSerialQueue();
+function workNumberExists(db, number, excludedIds = []) {
+  const value = String(number || "").trim();
+  return value !== "" && db.workOrders.some((item) => !excludedIds.includes(item.id) && String(item.workNo || "").trim() === value);
+}
+function duplicateWorkNumber(res) {
+  return send(res, 409, { error: "工单号已存在，请使用其他工单号", code: "DUPLICATE_WORK_NO" });
+}
 const ORDER_NUMBER_WRITE_PATHS = new Set([
   "/api/orders",
   "/api/orders/update",
@@ -4065,6 +4072,7 @@ async function handleApiWithTenant(req, res, url) {
           await writeDb(currentDb);
           return { status: 200, data: { order: existing, workOrder, routes: currentDb.routes.filter((item) => item.workOrderId === workOrder?.id) } };
         }
+        if (workNumberExists(currentDb, input.externalOrderNumber)) return { status: 409, data: { error: "工单号已存在，请使用其他工单号", code: "DUPLICATE_WORK_NO" } };
         let customer = currentDb.customers.find((item) => item.phone === input.phone && item.active !== false);
         if (!customer) {
           customer = { id: id("c"), name: input.customer, contact: input.customer, phone: input.phone,
@@ -5196,6 +5204,7 @@ async function handleApiWithTenant(req, res, url) {
       const dueDate = normalizeDate(body.dueDate);
       const priority = String(body.priority || "").trim();
       const weight = normalizeWeightKg(body.weightKg);
+      if (workNumberExists(db, orderNo)) return duplicateWorkNumber(res);
       if (!orderNo) return send(res, 400, { error: "新订单号必填" });
       if (orderNo === sourceOrder.orderNo) return send(res, 409, { error: "新订单号不能与原订单号相同" });
       if (db.orders.some((item) => item.orderNo === orderNo)) return send(res, 409, { error: "订单号已存在" });
@@ -5324,6 +5333,8 @@ async function handleApiWithTenant(req, res, url) {
       const quantityUnit = body.quantityUnit === undefined || String(body.quantityUnit).trim() === ""
         ? normalizeQuantityUnit(order.quantityUnit)
         : normalizeQuantityUnit(body.quantityUnit);
+      const renumberedWorkOrders = db.workOrders.filter((item) => item.orderId === order.id && item.workNo === order.orderNo && item.workNo !== orderNo);
+      if (renumberedWorkOrders.length && (renumberedWorkOrders.length > 1 || workNumberExists(db, orderNo, renumberedWorkOrders.map((item) => item.id)))) return duplicateWorkNumber(res);
       if (!orderNo || !customer || !productName || !dueDate) return send(res, 400, { error: "订单号、客户、产品和交期必填" });
       if (weight.error) return send(res, 400, { error: weight.error });
       if (!Number.isInteger(quantity) || quantity < 1) return send(res, 400, { error: "数量必须为大于 0 的整数" });
@@ -5422,6 +5433,8 @@ async function handleApiWithTenant(req, res, url) {
       if (!isValidQuantityUnit(body.quantityUnit)) return send(res, 400, { error: "数量单位仅支持件或套" });
       const quantityUnit = normalizeQuantityUnit(body.quantityUnit);
       if (!orderNo || !body.customerId || !productName || !body.quantity || !body.dueDate) return send(res, 400, { error: "订单号、客户、产品、数量和交期必填" });
+      if (!workNo) return send(res, 400, { error: "工单号必填" });
+      if (workNumberExists(db, workNo)) return duplicateWorkNumber(res);
       if (weight.error) return send(res, 400, { error: weight.error });
       if (!db.customers.some((customer) => customer.id === body.customerId && customer.active !== false)) return send(res, 400, { error: "客户不存在或已停用" });
       const dueDate = normalizeDate(body.dueDate);
