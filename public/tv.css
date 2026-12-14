@@ -96,6 +96,18 @@ body.tv-carousel-mode .order-row {
   overflow: hidden;
 }
 
+body.tv-carousel-mode.dispatch-board .order-row {
+  grid-template-columns: 58px 130px 324px 165px minmax(684px, 1fr) 128px;
+}
+
+body.tv-carousel-mode.dispatch-board .order-name {
+  max-width: 100%;
+}
+
+body.tv-carousel-mode.dispatch-board .progress-line {
+  width: 156px;
+}
+
 body.tv-carousel-mode .badge {
   width: 50px;
   min-height: 20px;
@@ -1884,7 +1896,7 @@ body.mobile-tv .order-list {
 }
 
 body.mobile-tv .order-row {
-  grid-template-columns: 44px 76px 88px 68px minmax(331px, 1fr) 76px;
+  grid-template-columns: 44px 76px 264px 102px minmax(331px, 1fr) 76px;
   column-gap: 6px;
   min-height: 64px;
   padding: 5px 8px 5px 6px;
@@ -1903,7 +1915,7 @@ body.mobile-tv .work-no {
 }
 
 body.mobile-tv .order-name {
-  max-width: 94px;
+  max-width: 100%;
   font-size: 12px;
 }
 
@@ -1925,7 +1937,7 @@ body.mobile-tv .progress-line {
   display: grid;
   grid-template-rows: 14px 6px;
   gap: 2px;
-  width: 68px;
+  width: 102px;
   margin-right: 0;
   font-size: 12px;
 }
@@ -2015,7 +2027,7 @@ body.mobile-tv .due-cell {
 }
 
 body.mobile-tv.compact-mobile .order-row {
-  grid-template-columns: 40px 68px 80px 58px minmax(0, 1fr) 68px;
+  grid-template-columns: 40px 68px 240px 87px minmax(0, 1fr) 68px;
   column-gap: 5px;
   padding: 4px 6px;
 }
@@ -2032,7 +2044,7 @@ body.mobile-tv.compact-mobile .work-no {
 }
 
 body.mobile-tv.compact-mobile .order-name {
-  max-width: 80px;
+  max-width: 100%;
   font-size: 11px;
 }
 
@@ -2066,7 +2078,7 @@ body.mobile-tv.compact-mobile .drawing-count {
 }
 
 body.mobile-tv.compact-mobile .progress-line {
-  width: 58px;
+  width: 87px;
   font-size: 11px;
 }
 
