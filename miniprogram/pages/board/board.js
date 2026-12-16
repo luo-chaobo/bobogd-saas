@@ -32,6 +32,8 @@ Page({
       wx.redirectTo({ url: "/pages/login/login" });
       return;
     }
+    const tabBar = this.getTabBar && this.getTabBar();
+    if (tabBar) tabBar.syncUser();
     this.refreshAccountAndLoad();
   },
   async refreshAccountAndLoad() {
@@ -43,7 +45,6 @@ Page({
       });
       const tabBar = this.getTabBar && this.getTabBar();
       if (tabBar) {
-        tabBar.setData({ selected: 0 });
         tabBar.syncUser();
       }
       await this.load();
@@ -95,7 +96,7 @@ Page({
       this.setData({
         workOrders,
         canViewTv: Boolean(account.permissions?.viewTv),
-        viewBoardCustomer: Boolean(account.permissions?.viewBoardCustomer ?? account.user?.viewBoardCustomer ?? data.permissions?.viewBoardCustomer),
+        viewBoardCustomer: Boolean(data.maskedCustomer || (account.permissions?.viewBoardCustomer ?? account.user?.viewBoardCustomer ?? data.permissions?.viewBoardCustomer)),
         summary: {
           active: data.active,
           finished: completion.count,

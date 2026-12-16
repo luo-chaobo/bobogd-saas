@@ -21,12 +21,18 @@ Component({
       const companySlug = wx.getStorageSync("work_company_slug") || "future-machinery";
       const primaryTenant = companySlug === "future-machinery";
       const featureModules = wx.getStorageSync("work_feature_modules") || [];
+      const roles = [...new Set([...(Array.isArray(user.roles) ? user.roles : []), user.role].filter(Boolean))];
+      const manager = roles.some((role) => ["owner", "manager"].includes(role));
       const visibleItems = user.tenantType === "upstream_customer"
         ? [{ pagePath: "/pages/board/board", text: "看板" }]
         : this.data.items.filter((item) => featureModules.includes(item.featureKey)
-          && (!item.primaryOnly || primaryTenant));
+          && (!item.primaryOnly || primaryTenant)
+          && (manager || !["配送", "委派"].includes(item.text)));
+      const pages = getCurrentPages();
+      const currentPath = pages.length ? `/${pages[pages.length - 1].route}` : "";
       this.setData({
-        visibleItems
+        visibleItems,
+        selected: visibleItems.findIndex((item) => item.pagePath === currentPath)
       });
     },
     switchTab(event) {

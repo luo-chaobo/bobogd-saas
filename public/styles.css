@@ -347,6 +347,25 @@ textarea:focus {
   font-size: 22px;
 }
 
+@media (min-width: 901px) {
+  .app-shell > .side {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    height: 100vh;
+    overflow-y: auto;
+  }
+
+  .main > .topbar:has(> [data-action="showOrderForm"]) {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: -22px -22px 18px;
+    padding: 22px;
+    background: var(--bg);
+  }
+}
+
 .grid {
   display: grid;
   gap: 14px;
@@ -871,6 +890,25 @@ th {
   color: var(--muted);
   line-height: 1.45;
 }
+
+.work-order-table { min-width: 1500px; table-layout: fixed; }
+.work-order-table th, .work-order-table td { padding: 14px 12px; vertical-align: top; }
+.work-order-table th { white-space: nowrap; }
+.work-order-table td:first-child { min-width: 150px; overflow-wrap: anywhere; }
+.work-order-table th:nth-child(2), .work-order-table td:nth-child(2) { width: 266px; overflow-wrap: anywhere; }
+.work-order-table th:nth-child(3), .work-order-table th:nth-child(5) { width: 180px; }
+.work-order-table th:nth-child(1) { width: 150px; }
+.work-order-table th:nth-child(4) { width: 92px; }
+.work-order-table th:nth-child(6) { width: 132px; }
+.work-order-table th:nth-child(7) { width: 100px; }
+.work-order-table th:nth-child(8), .work-order-table th:nth-child(9) { width: 72px; }
+.work-order-table th:nth-child(10) { width: 180px; }
+.work-order-table th:nth-child(11) { width: 80px; }
+.work-order-table td:nth-child(3) { min-width: 150px; white-space: nowrap; }
+.work-order-table td:nth-child(5) { min-width: 112px; white-space: nowrap; }
+.work-order-table td:nth-child(10) { min-width: 170px; max-width: 220px; }
+.work-order-table td:last-child .actions { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.work-order-table td:last-child .btn { white-space: nowrap; }
 
 .tag {
   display: inline-flex;
@@ -1584,12 +1622,12 @@ th {
 
 .work-order-table th:nth-child(2),
 .work-order-table td:nth-child(2) {
-  min-width: 150px;
+  min-width: 0;
 }
 
 .work-order-table th:nth-child(8),
 .work-order-table td:nth-child(8) {
-  width: 122px;
+  width: 72px;
 }
 
 .exception-list-table th,
@@ -1956,8 +1994,22 @@ th {
   border: 1px solid #dbe2ec;
 }
 
+table[data-sort-table="auditLogs"] {
+  min-width: 900px;
+  table-layout: fixed;
+}
+
+table[data-sort-table="auditLogs"] th:nth-child(1) { width: 10%; }
+table[data-sort-table="auditLogs"] th:nth-child(2) { width: 10%; }
+table[data-sort-table="auditLogs"] th:nth-child(3) { width: 16%; }
+table[data-sort-table="auditLogs"] th:nth-child(4) { width: 24%; }
+table[data-sort-table="auditLogs"] th:nth-child(5) { width: 40%; }
+
+table[data-sort-table="auditLogs"] td:nth-child(4) {
+  overflow-wrap: anywhere;
+}
+
 .audit-detail {
-  max-width: 420px;
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

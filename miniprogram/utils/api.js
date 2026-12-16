@@ -102,7 +102,7 @@ function request(path, options = {}) {
 }
 
 function login(phone, password, companySlug) {
-  return request("/api/login", { method: "POST", data: { phone, password }, companySlug });
+  return request("/api/login", { method: "POST", data: { phone, password }, companySlug, header: { "x-bobo-client": "miniprogram" } });
 }
 
 async function refreshUser() {

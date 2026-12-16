@@ -6,6 +6,7 @@ function withMobileFlag(url, viewerToken = "") {
   const parts = [];
   if (!url.includes("mobile=1")) parts.push("mobile=1");
   if (!url.includes("compact=1")) parts.push("compact=1");
+  if (!url.includes("miniProgram=1")) parts.push("miniProgram=1");
   if (viewerToken) parts.push(`viewerToken=${encodeURIComponent(viewerToken)}`);
   if (!parts.length) return url;
   return `${url}${url.includes("?") ? "&" : "?"}${parts.join("&")}`;

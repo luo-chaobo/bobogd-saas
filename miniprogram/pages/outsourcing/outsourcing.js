@@ -91,7 +91,6 @@ Page({
     }
     const tabBar = this.getTabBar && this.getTabBar();
     if (tabBar) {
-      tabBar.setData({ selected: 4 });
       tabBar.syncUser();
     }
     try {

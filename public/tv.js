@@ -179,7 +179,7 @@ function orderRow(order, mobileMode = false) {
       <div class="order-badges">${badges.map((badge) => `<div class="badge ${badge.cls}">${badge.text}</div>`).join("")}</div>
       <div class="work-no">${esc(order.workNo)}</div>
       <div class="order-product">
-        <div class="order-name">${esc(order.productName)}</div>
+        <div class="order-name">${isCompactMobileTv() ? `<span class="order-name-text">${esc(order.productName)}</span>` : esc(order.productName)}</div>
         ${order.customer?.name ? `<div class="muted">${esc(order.customer.name)}</div>` : ""}
         ${mobileMode
           ? `<div class="order-meta-row"><div class="order-qty">${order.planQty} ${order.order?.quantityUnit === "套" ? "套" : "件"}</div><div class="order-drawing-slot">${drawingSlot}</div></div>`
@@ -680,6 +680,18 @@ function render(data, { preserveScroll = false } = {}) {
     `;
   }
 
+  if (isCompactMobileTv()) {
+    requestAnimationFrame(() => {
+      document.querySelectorAll('.order-name-text').forEach((name) => {
+        const distance = name.scrollWidth - name.parentElement.clientWidth;
+        if (distance > 1) {
+          name.style.setProperty('--name-distance', `${distance}px`);
+          name.style.setProperty('--name-duration', `${Math.max(6, distance / 20 + 4)}s`);
+          name.classList.add('scrolling');
+        }
+      });
+    });
+  }
   if (mobileMode && preserveScroll) {
     requestAnimationFrame(() => {
       const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
@@ -732,6 +744,7 @@ async function load() {
     const hadData = Boolean(tvState.data);
     const token = viewerToken();
     const params = new URLSearchParams({ source: sourceView() });
+    if (new URLSearchParams(location.search).get("miniProgram") === "1") params.set("miniProgram", "1");
     if (token) params.set("viewerToken", token);
     if (isMobileTv()) {
       params.set("offset", "0");

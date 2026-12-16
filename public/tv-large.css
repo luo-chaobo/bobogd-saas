@@ -2129,6 +2129,51 @@ body.tv-carousel-mode .tv .progress-line {
 body.tv-carousel-mode .tv .order-row {
   grid-template-columns: 58px 130px 164px minmax(0, 1fr) 100px;
 }
+body.tv-carousel-mode:not(.dispatch-board) .tv .order-row {
+  grid-template-columns: 58px 130px 252px minmax(0, 1fr) 100px;
+}
+body.tv-carousel-mode:not(.dispatch-board) .tv .order-product .order-name,
+body.tv-carousel-mode:not(.dispatch-board) .tv .order-product .muted {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
+}
+body.tv-carousel-mode:not(.dispatch-board) .tv-name-text {
+  display: inline-block;
+  white-space: nowrap;
+}
+body.tv-carousel-mode:not(.dispatch-board) .tv-name-scroll {
+  animation: tv-name-scroll var(--name-duration) ease-in-out infinite alternate;
+  animation-delay: var(--name-delay);
+}
+@keyframes tv-name-scroll {
+  0%, 15% { transform: translateX(0); }
+  85%, 100% { transform: translateX(calc(-1 * var(--name-distance))); }
+}
+body.tv-carousel-mode .tv-fixed-routes {
+  --route-gap: 3px;
+}
+body.tv-carousel-mode .tv-fixed-routes .route-node {
+  flex: 0 0 108px;
+  min-width: 108px;
+}
+body.tv-carousel-mode .tv-fixed-routes .circle {
+  width: 96px;
+  font-size: 14px;
+  white-space: nowrap;
+  letter-spacing: normal;
+}
+body.tv-carousel-mode .tv-fixed-routes .route-name,
+body.tv-carousel-mode .tv-fixed-routes .route-report {
+  max-width: 100%;
+  overflow: hidden;
+}
+body.tv-carousel-mode:not(.dispatch-board) .work-no { font-size: 18px; }
+body.tv-carousel-mode:not(.dispatch-board) .order-name { font-size: 15px; }
+body.tv-carousel-mode:not(.dispatch-board) .tv-fixed-routes .route-name { font-size: 12px; }
+body.tv-carousel-mode:not(.dispatch-board) .due-cell { font-size: 17px; }
 body.tv-carousel-mode .tv .tv-summary-screen {
   grid-template-rows: minmax(0, 1fr);
 }

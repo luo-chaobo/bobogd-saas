@@ -72,7 +72,7 @@
     <view class="row order-heading">
       <view class="order-info">
         <view class="name">{{item.productName}}</view>
-        <view class="muted">{{item.workNo}}<text wx:if="{{viewBoardCustomer}}"> / {{item.customer.name}}</text> / 数量 {{item.planQty}} {{item.quantityUnit}} / 交期 {{item.order.dueDate}}</view>
+        <view class="muted">{{item.workNo}}<text wx:if="{{viewBoardCustomer}}"> / {{item.customer.name}}</text> / {{item.planQty}} {{item.quantityUnit}} / 交期 {{item.order.dueDate}}</view>
       </view>
       <view class="tag order-status {{item.tagClass}}">{{item.status}}</view>
     </view>

@@ -3778,7 +3778,13 @@ async function syncOutsourcedTvProgress(dashboard, tenant) {
   }
 }
 
-function buildTvDashboard(db, showCustomer = false, includeDrawings = false, source = "all") {
+function maskBoardCustomer(value) {
+  const chars = Array.from(String(value || "").trim());
+  if (chars.length < 2) return chars.length ? "*" : "";
+  return chars.length === 2 ? `${chars[0]}*` : `${chars[0]}${"*".repeat(chars.length - 2)}${chars[chars.length - 1]}`;
+}
+
+function buildTvDashboard(db, showCustomer = false, includeDrawings = false, source = "all", maskCustomer = false) {
   const data = enrich(db);
   const orders = visibleProductionWorkOrders(data.workOrders, source).map((wo) => {
     if (wo.status === "已完成") return wo;
@@ -3803,10 +3809,11 @@ function buildTvDashboard(db, showCustomer = false, includeDrawings = false, sou
         fieldExceptionReporter,
       };
     });
-    const customer = showCustomer ? wo.customer : { id: wo.customer?.id || wo.order?.customerId || "" };
+    const customer = showCustomer ? wo.customer : { id: wo.customer?.id || wo.order?.customerId || "", ...(maskCustomer ? { name: maskBoardCustomer(wo.customer?.name || wo.order?.externalCustomer) } : {}) };
     const { drawings, ...safeWorkOrder } = wo;
     return {
       ...safeWorkOrder,
+      ...(maskCustomer && wo.order ? { order: { ...wo.order, externalCustomer: maskBoardCustomer(wo.order.externalCustomer) } } : {}),
       ...(includeDrawings ? { drawings: drawings.map(tvDrawingMeta) } : {}),
       customer,
       ...dueInfo(wo.order),
@@ -4110,11 +4117,12 @@ async function handleApiWithTenant(req, res, url) {
       if (SAAS_ENABLED) {
         const context = requestContext.getStore();
         const sessionId = crypto.randomBytes(32).toString("hex");
-        const expiresAt = new Date(Date.now() + 12 * 60 * 60 * 1000);
+        const ttlMs = 30 * 24 * 60 * 60 * 1000;
+        const expiresAt = new Date(Date.now() + ttlMs);
         await getSaasStore().createSession({ sessionId, tenantId: context.tenantId, userId: user.id, expiresAt });
-        sessionToken = issueUserToken({ tenantId: context.tenantId, userId: user.id, sessionId, secret: SAAS_SESSION_SECRET });
+        sessionToken = issueUserToken({ tenantId: context.tenantId, userId: user.id, sessionId, secret: SAAS_SESSION_SECRET, ttlMs });
         const secureCookie = req.socket.encrypted || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https" ? "; Secure" : "";
-        res.setHeader("Set-Cookie", `bobo_session=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${secureCookie}`);
+        res.setHeader("Set-Cookie", `bobo_session=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ttlMs / 1000}${secureCookie}`);
       }
       appendAudit(db, user, "login", "user", user.id, { name: user.name, phone: user.phone });
       await writeDb(db);
@@ -4176,6 +4184,7 @@ async function handleApiWithTenant(req, res, url) {
       const requestedSource = ["factory", "platform"].includes(url.searchParams.get("source")) ? url.searchParams.get("source") : "all";
       const source = sourceFiltersEnabled ? requestedSource : "all";
       const restricted = canViewRestrictedBoard(viewer);
+      const maskCustomer = context?.tenantId === "future-machinery" && !restricted && !req.tvDeviceViewer && url.searchParams.get("miniProgram") === "1";
       let snapshot;
       if (scopedTv) {
         let cache = tvCacheByPool.get(tvPool);
@@ -4183,16 +4192,16 @@ async function handleApiWithTenant(req, res, url) {
           cache = new Map();
           tvCacheByPool.set(tvPool, cache);
         }
-        const key = JSON.stringify([context.tenantId, restricted, source]);
+        const key = JSON.stringify([context.tenantId, restricted, maskCustomer, source]);
         const cached = cache.get(key);
         if (cached && cached.expiresAt > Date.now()) snapshot = cached.dashboard;
         else {
           const state = await getTenantStateStore().readTvState(context);
           reopenInFlightRoutes(state);
-          snapshot = buildTvDashboard(state, restricted, true, source);
+          snapshot = buildTvDashboard(state, restricted, true, source, maskCustomer);
           cache.set(key, { dashboard: snapshot, expiresAt: Date.now() + 10000 });
         }
-      } else snapshot = buildTvDashboard(db, restricted, Boolean(viewer), source);
+      } else snapshot = buildTvDashboard(db, restricted, Boolean(viewer), source, maskCustomer);
       const dashboard = pageTvDashboard(snapshot, url.searchParams);
       if (SAAS_ENABLED) {
         const tasks = await getSaasStore().listOutsourceTasks(context.tenantId, "owner");
@@ -4890,7 +4899,6 @@ async function handleApiWithTenant(req, res, url) {
     }
 
     if (req.method === "GET" && url.pathname === "/api/history/exceptions") {
-      if (!canManage(user) && !userHasRole(user, "quality")) return send(res, 403, { error: "无权查看异常记录" });
       return send(res, 200, { items: exceptionHistoryItems(db, historyFilters(url)) });
     }
 
@@ -4984,9 +4992,9 @@ async function handleApiWithTenant(req, res, url) {
       const processLoad = buildProcessLoad(db);
       if (url.searchParams.get("scope") === "mobile") {
         const { projectMobileWorkOrder } = require("./lib/mobile-board-projection");
-        const mobileWorkOrders = data.workOrders.filter((item) => item.status !== "已完成"
-          && !(item.creationStatus === "pending" && item.routes.length === 0 && normalizedOrderSource(item.order).orderOrigin === "platform"));
-        return send(res, 200, { active: mobileWorkOrders.length, finished, overdue: mobileWorkOrders.filter((item) => item.overdue).length, openExceptions, workOrders: mobileWorkOrders.map(projectMobileWorkOrder) });
+        const mobileWorkOrders = data.workOrders.filter((item) => item.status !== "已完成" && !(item.creationStatus === "pending" && item.routes.length === 0 && normalizedOrderSource(item.order).orderOrigin === "platform"));
+        const maskedCustomer = context?.tenantId === "future-machinery" && !canViewRestrictedBoard(user);
+        return send(res, 200, { active: mobileWorkOrders.length, finished, overdue: mobileWorkOrders.filter((item) => item.overdue).length, openExceptions, maskedCustomer, workOrders: mobileWorkOrders.map((item) => { const projected = projectMobileWorkOrder(item); if (maskedCustomer) projected.customer.name = maskBoardCustomer(projected.customer.name || item.order?.externalCustomer); return projected; }) });
       }
       return send(res, 200, { active, finished, overdue, openExceptions, processLoad, workOrders: data.workOrders });
     }
@@ -5204,8 +5212,8 @@ async function handleApiWithTenant(req, res, url) {
       const dueDate = normalizeDate(body.dueDate);
       const priority = String(body.priority || "").trim();
       const weight = normalizeWeightKg(body.weightKg);
-      if (workNumberExists(db, orderNo)) return duplicateWorkNumber(res);
       if (!orderNo) return send(res, 400, { error: "新订单号必填" });
+      if (workNumberExists(db, orderNo)) return duplicateWorkNumber(res);
       if (orderNo === sourceOrder.orderNo) return send(res, 409, { error: "新订单号不能与原订单号相同" });
       if (db.orders.some((item) => item.orderNo === orderNo)) return send(res, 409, { error: "订单号已存在" });
       if (!Number.isInteger(quantity) || quantity < 1) return send(res, 400, { error: "数量必须为大于 0 的整数" });
@@ -5333,9 +5341,9 @@ async function handleApiWithTenant(req, res, url) {
       const quantityUnit = body.quantityUnit === undefined || String(body.quantityUnit).trim() === ""
         ? normalizeQuantityUnit(order.quantityUnit)
         : normalizeQuantityUnit(body.quantityUnit);
+      if (!orderNo || !customer || !productName || !dueDate) return send(res, 400, { error: "订单号、客户、产品和交期必填" });
       const renumberedWorkOrders = db.workOrders.filter((item) => item.orderId === order.id && item.workNo === order.orderNo && item.workNo !== orderNo);
       if (renumberedWorkOrders.length && (renumberedWorkOrders.length > 1 || workNumberExists(db, orderNo, renumberedWorkOrders.map((item) => item.id)))) return duplicateWorkNumber(res);
-      if (!orderNo || !customer || !productName || !dueDate) return send(res, 400, { error: "订单号、客户、产品和交期必填" });
       if (weight.error) return send(res, 400, { error: weight.error });
       if (!Number.isInteger(quantity) || quantity < 1) return send(res, 400, { error: "数量必须为大于 0 的整数" });
       if (db.orders.some((item) => item.id !== order.id && item.orderNo === orderNo)) return send(res, 400, { error: "订单号已存在" });
@@ -5430,6 +5438,7 @@ async function handleApiWithTenant(req, res, url) {
       const orderNo = String(body.orderNo || "").trim();
       const productName = String(body.productName || "").trim();
       const weight = normalizeWeightKg(body.weightKg);
+      const workNo = String(body.workNo || orderNo).trim();
       if (!isValidQuantityUnit(body.quantityUnit)) return send(res, 400, { error: "数量单位仅支持件或套" });
       const quantityUnit = normalizeQuantityUnit(body.quantityUnit);
       if (!orderNo || !body.customerId || !productName || !body.quantity || !body.dueDate) return send(res, 400, { error: "订单号、客户、产品、数量和交期必填" });
@@ -5457,7 +5466,7 @@ async function handleApiWithTenant(req, res, url) {
       const totalAmount = calculateOrderTotal(priceResult.value, quantity);
       if (priceResult.value !== null && totalAmount === null) return send(res, 400, { error: "订单总金额超出可处理范围" });
       const order = { id: orderId, orderNo, customerId: body.customerId, productName, drawingNo: body.drawingNo || "", weightKg: weight.value, quantity, unitPrice: priceResult.value, totalAmount, quantityUnit, dueDate, priority: body.priority || "普通", status: "未开始", note: body.note || "", orderOrigin: "factory", sourceChannel: "factory_manual", externalOrderNumber: "", createdAt };
-      const workOrder = { id: workOrderId, workNo: String(body.workNo || orderNo).trim(), orderId, productName, planQty: Number(body.quantity), status: "未开始", currentProcess: "", assigneeId: user.id, qrToken: id("qr"), createdAt };
+      const workOrder = { id: workOrderId, workNo, orderId, productName, planQty: Number(body.quantity), status: "未开始", currentProcess: "", assigneeId: user.id, qrToken: id("qr"), createdAt };
       db.orders.push(order);
       db.workOrders.push(workOrder);
       (Array.isArray(body.drawingIds) ? body.drawingIds : []).forEach((drawingId) => {

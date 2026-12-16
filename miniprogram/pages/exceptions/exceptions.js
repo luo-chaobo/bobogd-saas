@@ -32,14 +32,8 @@ Page({
       wx.redirectTo({ url: "/pages/login/login" });
       return;
     }
-    const roles = [...new Set([...(Array.isArray(user.roles) ? user.roles : []), user.role].filter(Boolean))];
-    if (!roles.some((role) => ["owner", "manager", "office", "admin", "quality"].includes(role))) {
-      wx.switchTab({ url: "/pages/board/board" });
-      return;
-    }
     const tabBar = this.getTabBar && this.getTabBar();
     if (tabBar) {
-      tabBar.setData({ selected: 2 });
       tabBar.syncUser();
     }
     this.load();

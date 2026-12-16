@@ -299,6 +299,32 @@
 - 尚未核验 bobogd DNS/Host/证书，未完成 SaaS 未来机械租户的 HTTPS/HMAC 双向接口验收；BOBO 小程序 API 指向 bobogd，横屏 WebView 独立指向 screen，需分别确认路由。网站客户小程序继续使用网站 API。
 - 当前 SaaS 部署在 115.29.196.236 的有限验证不等于域名切换或跨系统联调完成；工作区其他改动均保留。
 
+
+## 2026-12-05 SaaS 版本与 Obsidian 架构记录
+
+- SaaS 仓库 `bobo-saas-integration-staging/app`：`master` @ `93fcfe5a7b50847c75b39ecce412a5a7dd3bf7b9`，本地 `origin/main` 指向同一提交；工作区仅有未跟踪 `miniprogram/project.private.config.json`，保留不动。已推送的提交不证明线上部署到该版本。
+- Obsidian 新增 SaaS 架构/功能现状页及本日更新日志，更新总体架构、当前状态、SaaS 路线和 BOBO 子系统入口；详情见 Vault `02-系统架构/BOBO-SaaS系统架构与功能`。
+- 2026-11-29 用户确认一笔接单平台新订单同步成功；更广泛回调、积压重试、隔离、备份恢复、正式小程序入口切换尚无本轮证据。
+- 本轮只读核验代码和更新文档；未运行测试、未部署/连接生产服务器或数据库。本地 SaaS 仓库 Handoff 已追加本记录，尚未提交；个人小程序配置保持未跟踪且未纳入。
+
+## 项目协作要求（2026-12-05）
+
+- 用户要求：每个会话最终交付时，列出本会话实际修改的文件清单，文件使用指向绝对路径的可点击 Markdown 链接；该要求适用于本项目。
+
+## 2026-12-11 大屏发布对应记录
+
+- 大屏发布标识：`tv-large-20261211-3`。本地 `public/tv-large.html`、`public/tv-large.js`、`public/tv-large.css` 已通过宝塔上传至线上 `/data/bobo-saas/app/public/`；宝塔显示上传成功，但未对线上文件重新计算哈希。
+- 本地 SHA-256：`tv-large.html` 为 `a928f913f7a5ddc467282c765ee0ab0bf015847ab63e784de849d13bd03d9bf8`；`tv-large.js` 为 `9cfbdc263e0529e1ae5cf3692bc8deed5c0f3aede3a6f11c327f5b007effdebb`；`tv-large.css` 为 `aae057ffe1e7037ff61b100dfa6ab584a6897d4c31fb6e7a73bd0d5346536707`。
+- 线上 `public/app.js` 由下载的线上原文件修改大屏入口后上传，对应本地 `tv-deploy-stage/app.js`，SHA-256 为 `9dfea3adf8bbbede9d5085294ba56ce87ea5b503bae1ad73c4b6ff1b9151925b`。下载的原文件和 `tv-rollback-stage/app.js` 可用于恢复入口。本地 `public/app.js` 与该发布文件不同，不能视为线上同一文件。
+- 浏览器实测独立大屏能加载线上数据，工序横排且隐藏进度条；未在电视真机验证，后台入口缓存及完整项目一致性未核实。大屏 JavaScript 语法检查与 `tv-customer-privacy`、`tv-statistics-standard` 两项既有测试通过。
+- `package.json` 保持 `0.5.0-saas.19`；该大屏发布标识仅描述上述范围，不表示本地仓库、服务器代码、数据库或小程序整体一致。工作区仍存在其他未提交改动。
+
+## 2026-12-11 本地与线上版本对应
+
+- 本地仓库 `master` 当前提交 `cea64c0`（`sync-production-frontend`），包版本 `0.5.0-saas.19`；线上 `/data/bobo-saas/app` 的包版本同为 `0.5.0-saas.19`。该提交尚未推送远程。
+- 同日核对的 16 个关键文件，本地与线上文件 SHA-256 一致：`package.json`、`pnpm-lock.yaml`、`server.js`、`lib/saas-features.js`、`public/app.js`、`public/index.html`、`public/styles.css`、`public/tv.html`、`public/tv.js`、`public/tv.css`、`public/tv-large.html`、`public/tv-large.js`、`public/tv-large.css`、`public/dispatch-report.js`、`public/outsourcing.js`、`public/platform-admin.js`。其中最后同步的三个文件依据线上下载文件与此前服务器指纹核验。
+- 本记录仅表示上述文件在核对时一致，不证明全部源码、运行进程载入内容、数据库、附件、依赖或已发布小程序一致。本地仍有其他未提交修改；`tv-large` 三个文件尚未纳入 Git，因此提交 `cea64c0` 不是完整的线上代码快照。
+
 ## 2026-12-12 电视设备多租户绑定与 APK 使用
 
 - SaaS 电视设备能力已部署至线上 `/data/bobo-saas/app`；部署备份在服务器 `/data/bobo-saas/deploy-backups/tv-device-20261212-133011`。部署时 `bobo-saas.service` 为 active，未带设备 Cookie 的状态接口返回 `unbound`。这些是 2026-12-12 本次部署记录，不代表本轮重新登录服务器复验。

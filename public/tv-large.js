@@ -169,9 +169,18 @@ function routeCarouselPosition(order) {
   return { key, maxOffset, offset };
 }
 
+function maskTvCustomer(value) {
+  const chars = Array.from(String(value || '').trim());
+  if (chars.length <= 1) return chars.length ? '*' : '';
+  if (chars.length === 2) return `${chars[0]}*`;
+  return `${chars[0]}${'*'.repeat(chars.length - 2)}${chars[chars.length - 1]}`;
+}
+
 function orderRow(order, mobileMode = false) {
   const badges = orderBadges(order);
-  const routeCarousel = !mobileMode && order.routes.length > 9;
+  const fixedBoard = !mobileMode && !isDispatchBoard();
+  const displayName = (value) => fixedBoard ? `<span class="tv-name-text">${esc(value)}</span>` : esc(value);
+  const routeCarousel = !mobileMode && isDispatchBoard() && order.routes.length > 9;
   const carousel = routeCarousel ? routeCarouselPosition(order) : null;
   const routeNodes = order.routes.map((route) => {
     const planText = mobileMode ? mobilePlanText(route) : plannedRange(route);
@@ -196,14 +205,14 @@ function orderRow(order, mobileMode = false) {
       <div class="order-badges">${badges.map((badge) => `<div class="badge ${badge.cls}">${badge.text}</div>`).join("")}</div>
       <div class="work-no">${esc(order.workNo)}</div>
       <div class="order-product">
-        <div class="order-name">${esc(order.productName)}</div>
-        ${order.customer?.name ? `<div class="muted">${esc(order.customer.name)}</div>` : ""}
+        <div class="order-name">${displayName(order.productName)}</div>
+        ${order.customer?.name ? `<div class="muted">${displayName(fixedBoard ? maskTvCustomer(order.customer.name) : order.customer.name)}</div>` : ""}
         ${mobileMode
           ? `<div class="order-meta-row"><div class="order-qty">${order.planQty} ${order.order?.quantityUnit === "套" ? "套" : "件"}</div><div class="order-drawing-slot">${drawingSlot}</div></div>`
           : `<div class="order-qty">${order.planQty} ${order.order?.quantityUnit === "套" ? "套" : "件"}</div>`}
       </div>
       <div class="progress-line"><div class="progress-track"><span style="width:${order.progress}%"></span></div><span class="progress-percent">${order.progress}%</span></div>
-      <div class="routes${routeCarousel ? " route-carousel" : ""}" data-route-key="${esc(routeCarouselKey(order))}"${routeCarousel ? ` data-route-max="${carousel.maxOffset}"` : ""}>
+      <div class="routes${routeCarousel ? " route-carousel" : ""}${!mobileMode && !isDispatchBoard() ? " tv-fixed-routes" : ""}" data-route-key="${esc(routeCarouselKey(order))}"${routeCarousel ? ` data-route-max="${carousel.maxOffset}"` : ""}>
         ${routeCarousel ? `<div class="route-track">${routeNodes}</div>` : routeNodes}
       </div>
       <div class="due-cell ${order.dueLevel || "normal"}${isDispatchBoard() ? " dispatch-due-date" : ""}"${isDispatchBoard() ? ` data-dispatch-due-date data-order-id="${esc(order.order?.id || order.orderId || "")}" data-order-no="${esc(order.workNo)}" data-due-date="${esc(order.order?.dueDate || "")}"` : ""}>交期 ${esc(dueShort(order))}</div>
@@ -695,6 +704,7 @@ function render(data, { preserveScroll = false } = {}) {
     `;
   }
 
+  if (!mobileMode && !isDispatchBoard()) requestAnimationFrame(updateTvNameScroll);
   if (mobileMode && preserveScroll) {
     requestAnimationFrame(() => {
       const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
@@ -711,6 +721,19 @@ function render(data, { preserveScroll = false } = {}) {
     };
   });
 }
+
+function updateTvNameScroll() {
+  document.querySelectorAll('.tv-carousel-mode:not(.dispatch-board) .order-product .tv-name-text').forEach((text) => {
+    const distance = Math.max(0, text.scrollWidth - text.parentElement.clientWidth);
+    const duration = Math.max(6, distance / 18 + 4);
+    text.style.setProperty('--name-distance', `${distance}px`);
+    text.style.setProperty('--name-duration', `${duration}s`);
+    text.style.setProperty('--name-delay', `${-(Date.now() / 1000 % (duration * 2))}s`);
+    text.classList.toggle('tv-name-scroll', distance > 1);
+  });
+}
+
+window.addEventListener('resize', updateTvNameScroll);
 
 function dashboardContentKey(data) {
   const { generatedAt, ...content } = data;
@@ -1072,7 +1095,7 @@ function syncCarousel(settings) {
     tvState.processPage = 0;
     tvState.processDirection = 1;
   }
-  const longRouteCount = (tvState.data?.activeOrders || []).filter((order) => order.routes.length > 9).length;
+  const longRouteCount = isDispatchBoard() ? (tvState.data?.activeOrders || []).filter((order) => order.routes.length > 9).length : 0;
   const nextRouteKey = `${mobileMode}:${enabled}:${longRouteCount}`;
   if (routeTimerKey !== nextRouteKey) {
     routeTimerKey = nextRouteKey;
