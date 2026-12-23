@@ -2928,13 +2928,13 @@ function cadPreviewUrl(previewUrl) {
   if (!previewUrl) return "";
   const previewFile = path.join(tenantUploadDirectory("previews"), path.basename(String(previewUrl).split("?")[0]));
   const version = fs.existsSync(previewFile) ? Math.round(fs.statSync(previewFile).mtimeMs) : Date.now();
-  return `${String(previewUrl).split("?")[0]}?v=${version}`;
+  return `${tenantUploadPrefix("previews")}/${path.basename(previewFile)}?v=${version}`;
 }
 
 function cadPreviewPageUrl(previewUrl, downloadUrl, name) {
-  const sourceUrl = cadPreviewUrl(previewUrl);
+  const sourceUrl = addFileTokens(cadPreviewUrl(previewUrl));
   if (!sourceUrl) return "";
-  return `/cad-preview.html?src=${encodeURIComponent(sourceUrl)}&download=${encodeURIComponent(downloadUrl)}&name=${encodeURIComponent(name)}`;
+  return `/cad-preview.html?src=${encodeURIComponent(sourceUrl)}&download=${encodeURIComponent(addFileTokens(downloadUrl))}&name=${encodeURIComponent(name)}`;
 }
 
 function normalizeCadColor(value) {
@@ -3121,7 +3121,7 @@ function runCadPreviewCommand(command, sourcePath, fileName) {
     }
     converter.stdout.on("data", (chunk) => chunks.push(chunk));
     converter.stderr.on("data", (chunk) => errorChunks.push(chunk));
-    converter.on("error", (error) => resolve({ ok: false, error: String(error.message || error) }));
+    converter.on("error", (error) => resolve({ ok: false, unavailable: ["ENOENT", "EACCES"].includes(error.code) }));
     converter.on("close", (code) => {
       const svgText = Buffer.concat(chunks).toString("utf8");
       const stderr = Buffer.concat(errorChunks).toString("utf8").trim();
@@ -3140,28 +3140,38 @@ function runCadPreviewCommand(command, sourcePath, fileName) {
   });
 }
 
+function drawingSourcePath(drawing, fileName) {
+  const current = path.join(tenantUploadDirectory("drawings"), fileName);
+  if (requestContext.getStore()?.tenantId !== "future-machinery" || fs.existsSync(current)) return current;
+  const original = String(drawing.url || "").split("?")[0];
+  if (original !== "/uploads/drawings/" + fileName || !/^drawing_[a-z0-9_-]+[.][a-z0-9]+$/i.test(fileName)) return current;
+  return path.join(UPLOAD_DIR, "drawings", fileName);
+}
+
 async function generateCadPreview(drawing) {
   if (!isCadDrawing(drawing.fileType)) return { previewUrl: "", previewError: "" };
-  const fileName = drawing.fileName || path.basename(String(drawing.url || ""));
-  const sourcePath = path.join(tenantUploadDirectory("drawings"), fileName);
+  const fileName = path.basename(String(drawing.fileName || drawing.url || "").split("?")[0]);
+  const sourcePath = drawingSourcePath(drawing, fileName);
   const targetPath = cadPreviewPath(fileName);
-  if (!fs.existsSync(sourcePath)) return { previewUrl: "", previewError: "CAD 预览生成失败" };
+  if (!fileName || !fs.existsSync(sourcePath)) return { previewUrl: "", previewError: "未找到 CAD 原文件" };
   const previewDir = tenantUploadDirectory("previews");
   fs.mkdirSync(previewDir, { recursive: true });
   if (String(drawing.fileType || "").toLowerCase() === "dxf") {
     const previewSvg = dxfToSvg(fs.readFileSync(sourcePath, "utf8"), drawing.originalName || drawing.name || fileName);
     if (previewSvg) {
       fs.writeFileSync(targetPath, previewSvg);
-      return { previewUrl: `/uploads/previews/${path.basename(targetPath)}`, previewError: "" };
+      return { previewUrl: `${tenantUploadPrefix("previews")}/${path.basename(targetPath)}`, previewError: "" };
     }
   }
+  let unavailable = true;
   for (const command of cadPreviewCommands(drawing.fileType)) {
     const preview = await runCadPreviewCommand(command, sourcePath, fileName);
+    if (!preview.unavailable) unavailable = false;
     if (!preview.ok) continue;
     fs.writeFileSync(targetPath, normalizeCadSvg(preview.svgText));
-    return { previewUrl: `/uploads/previews/${path.basename(targetPath)}`, previewError: "" };
+    return { previewUrl: `${tenantUploadPrefix("previews")}/${path.basename(targetPath)}`, previewError: "" };
   }
-  return { previewUrl: "", previewError: "CAD 预览生成失败" };
+  return { previewUrl: "", previewError: unavailable ? "服务器 CAD 转换工具不可用" : "CAD 转换失败，请下载原图检查版本" };
 }
 
 function readRawBody(req) {
@@ -4297,8 +4307,9 @@ async function handleApiWithTenant(req, res, url) {
       if (!drawing) return send(res, 404, { error: "图纸不存在" });
       const previewFile = tvDrawingFileMatch[2] === "preview-file";
       const sourceUrl = previewFile ? drawing.previewUrl : drawing.url;
-      const filePath = sourceUrl ? path.normalize(path.join(PUBLIC, sourceUrl)) : "";
-      if (!filePath.startsWith(PUBLIC)) return send(res, 403, { error: "图纸路径无效" });
+      const fileName = path.basename(String(sourceUrl || "").split("?")[0]);
+      if (!fileName || fileName === "." || fileName === "..") return send(res, 404, { error: "图纸不存在" });
+      const filePath = previewFile ? path.join(tenantUploadDirectory("previews"), fileName) : drawingSourcePath(drawing, fileName);
       const downloadName = url.searchParams.get("download") === "1"
         ? drawing.originalName || drawing.name || path.basename(String(drawing.url || ""))
         : "";
@@ -4315,7 +4326,7 @@ async function handleApiWithTenant(req, res, url) {
       if (!drawing) return send(res, 404, { error: "图纸不存在" });
       if (isCadDrawing(drawing.fileType)) {
         const previewFile = drawing.previewUrl ? path.join(tenantUploadDirectory("previews"), path.basename(drawing.previewUrl)) : "";
-        if (!previewFile || !fs.existsSync(previewFile)) {
+        if (drawing.previewError || !previewFile || !fs.existsSync(previewFile)) {
           const preview = await generateCadPreview(drawing);
           drawing.previewUrl = preview.previewUrl;
           drawing.previewError = preview.previewError;
